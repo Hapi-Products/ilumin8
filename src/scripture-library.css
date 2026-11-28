@@ -1,0 +1,20 @@
+.library .bible-library { gap: 8px; }
+.bible-library form { flex: none; margin: 0; }
+.library .bible-library .bible-fields { grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr)); gap: 6px; }
+.bible-fields label { display: flex; flex-direction: column; justify-content: end; gap: 4px; min-width: 0; }
+.bible-fields label > span { color: var(--muted); font-size: 12px; }
+.bible-fields.scripture-columns select { height: 116px; padding: 3px; }
+.scripture-columns option { padding: 2px 4px; }
+.scripture-help { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.4; }
+
+.scripture-recent { display: flex; flex-wrap: wrap; align-content: start; gap: 6px; overflow: auto; }
+.scripture-recent .button { min-height: 29px; padding: 3px 9px; font-size: 12px; }
+.scripture-add-passage { display: flex; align-items: center; align-self: start; gap: 6px; }
+.scripture-cue { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px; }
+.slide-list .slide-row[data-scripture-focus]:not([aria-current="true"]) {
+  border-color: var(--selection-edge);
+  background: var(--selection);
+}
+.scripture-cue .scripture-add { width: 32px; min-height: 32px; }
+.scripture-cue:not(:hover, :focus-within) .scripture-add { opacity: 0; }
+.scripture-cues .slide-row-copy .scripture-verse-number { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }

@@ -1,0 +1,90 @@
+{
+  "name": "ilumin8",
+  "productName": "Ilumin8",
+  "version": "0.1.10-preview.16",
+  "private": true,
+  "description": "Offline worship presentation for macOS and Windows",
+  "author": "Hapi Products",
+  "main": "app/main.cjs",
+  "scripts": {
+    "start": "npm run build && electron .",
+    "build": "node scripts/build-macos-glass.mjs && tsc --noEmit && vite build",
+    "test": "node --test tests/*.test.cjs",
+    "test:desktop": "npm run build && node scripts/build-macos-glass.mjs --test && node tests/desktop.cjs && node tests/mac-settings.cjs",
+    "package:mac": "npm run build && electron-builder --mac --publish never",
+    "package:win": "npm run build && electron-builder --win --publish never",
+    "build:sdk": "tsc -p sdk/tsconfig.json",
+    "pack:sdk": "npm run build:sdk && npm pack ./sdk",
+    "install:mac": "node scripts/install-mac.mjs",
+    "package:release": "npm run build && node scripts/package-release.mjs"
+  },
+  "build": {
+    "appId": "com.ciani01.hapi.ilumin8",
+    "afterPack": "./scripts/package-mac-icon.cjs",
+    "files": [
+      "dist/**",
+      "app/**",
+      "docs/openapi.json",
+      "package.json"
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "category": "public.app-category.productivity",
+      "icon": "build/icon.png",
+      "extraFiles": [
+        {
+          "from": "build/macos-glass.node",
+          "to": "Frameworks/macos-glass.node"
+        },
+        {
+          "from": "build/macos-settings.dylib",
+          "to": "Frameworks/macos-settings.dylib"
+        }
+      ],
+      "extendInfo": {
+        "NSLocalNetworkUsageDescription": "Ilumin8 uses the local network to connect paired phones and presentation integrations."
+      }
+    },
+    "win": {
+      "target": "nsis",
+      "icon": "build/icon.png"
+    },
+    "copyright": "Copyright © Hapi Products, Ciani01 Organization"
+  },
+  "dependencies": {
+    "@tesseract.js-data/eng": "^1.0.0",
+    "@tesseract.js-data/ron": "^1.0.0",
+    "electron-updater": "^6.8.12",
+    "js-yaml": "^4.3.2",
+    "lucide-react": "^1.77.0",
+    "pdfjs-dist": "^6.4.299",
+    "qrcode": "^1.5.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "saxes": "^6.0.0",
+    "tesseract.js": "^7.0.0",
+    "ws": "^8.23.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@types/ws": "^8.18.2",
+    "@vitejs/plugin-react": "^6.3.0",
+    "electron": "^45.4.1",
+    "electron-builder": "^26.18.0",
+    "playwright": "^1.65.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.8"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

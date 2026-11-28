@@ -1,0 +1,12 @@
+.phone-remote-settings .setting-record { align-items: center; }
+.phone-remote-settings .button-line { flex-wrap: nowrap; }
+.phone-remote-settings .icon-button { width: 38px; height: 38px; }
+.phone-remote-settings .phone-approval {
+  margin-top: 7px;
+  padding: 8px 10px;
+  border: 1px solid var(--settings-separator, var(--line));
+  border-radius: 8px;
+}
+.phone-remote-settings .phone-approval-actions .icon-button { width: 44px; height: 44px; }
+.phone-qr { display: grid; justify-items: center; gap: 8px; padding: 12px 4px 4px; }
+.phone-qr img { display: block; max-width: 100%; height: auto; border-radius: 12px; }

@@ -1,0 +1,10 @@
+{
+  "name": "@ciani01/ilumin8-sdk",
+  "version": "0.1.0",
+  "description": "TypeScript and Node.js client for the Ilumin8 desktop integration API",
+  "type": "module",
+  "engines": {"node": ">=22"},
+  "exports": {".": {"types": "./dist/sdk/index.d.ts", "import": "./dist/sdk/index.js"}},
+  "files": ["dist", "README.md"],
+  "dependencies": {"ws": "^8.18.0"}
+}

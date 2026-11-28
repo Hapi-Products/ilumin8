@@ -1,0 +1,42 @@
+.wallpaper-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(132px, 100%), 1fr));
+  gap: 10px;
+  max-height: min(420px, 45vh);
+  overflow: auto;
+  padding: 4px;
+}
+.wallpaper-tile {
+  display: grid;
+  gap: 7px;
+  align-content: start;
+  min-width: 0;
+  padding: 6px;
+  text-align: start;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.wallpaper-tile:hover { background: var(--hover); }
+.wallpaper-tile[aria-pressed="true"] {
+  border-color: var(--selection-edge);
+  background: var(--selection);
+}
+.wallpaper-tile > span:not(.wallpaper-swatch) {
+  padding-inline: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+.wallpaper-swatch {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: #000;
+}
+.wallpaper-inherited { background: var(--raised); border-style: dashed; }
+.wallpaper-error { white-space: pre-line; }

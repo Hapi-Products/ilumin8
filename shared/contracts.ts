@@ -1,0 +1,66 @@
+import type { KeyBindings } from './shortcuts';
+
+export type Kind = 'song' | 'scripture' | 'announcement' | 'image' | 'video' | 'custom';
+export type Theme = 'Dusk' | 'Meadow' | 'Paper' | 'Midnight';
+export type Font = string;
+export type Transition = 'cut' | 'fade';
+export type Appearance = 'system' | 'light' | 'dark';
+export type ScripturePicker = 'columns' | 'dropdowns';
+export type Slide = {
+  id: string; label: string; text: string; secondary?: string; caption?: string; secondaryCaption?: string; heading?: string;
+  textColor?: string; secondaryTextColor?: string; translationId?: string; secondaryTranslationId?: string;
+  textFont?: Font; secondaryTextFont?: Font; textBold?: boolean; secondaryTextBold?: boolean; textItalic?: boolean; secondaryTextItalic?: boolean;
+  mediaId?: string; mediaType?: 'image' | 'video'; backgroundId?: string | null; backgroundType?: 'image' | 'video';
+  theme?: Theme; font?: Font; transition?: Transition;
+};
+export type SongSource = { provider: 'resurse-crestine'; url: string; author: string; copyright: string };
+export type Item = { source?: SongSource; id: string; title: string; kind: Kind; language: string; author: string; tags: string; lowerThirdParts?: boolean; slides: Slide[]; order: string[] };
+export type Entry = { id: string; item: Item; addedBy?: { id: string; firstName: string } };
+export type Schedule = { id: string; name: string; profileId: string; entries: Entry[] };
+export type Profile = { id: string; name: string; language: string; theme: Theme; font: Font; transition: Transition; translation?: string; secondary?: string };
+export type TextEffects = { shadow: boolean; outline: boolean };
+export type Settings = {
+  showLibrary: boolean; showSchedule: boolean;
+  songTextEffects: TextEffects; scriptureTextEffects: TextEffects;
+  appearance: Appearance; profileId: string; scheduleId: string; displayId: number | null; uiLanguage: 'en' | 'ro'; logoId: string | null;
+  backgroundId: string | null; backgroundType: 'image' | 'video' | null; shortcuts: boolean; accentColor: string; keyBindings: KeyBindings; presentationRemote: boolean;
+  scripturePicker: ScripturePicker; resurseCrestine: boolean; songSectionHighlight: boolean; songSectionColor: string;
+};
+export type Deck = { title: string; entryId?: string; kind?: Kind; lowerThirdParts?: boolean; slides: Slide[]; index: number };
+export type Mode = 'slide' | 'clear' | 'black' | 'logo';
+export type LyricRange = { start: number; count: number };
+export type RepeatPosition = { position: number; count: number };
+export type Presentation = { revision: number; preview: Deck | null; live: Deck | null; mode: Mode; startedAt: number | null; part?: number; lyricRange?: LyricRange };
+export type Audience = Pick<Presentation, 'revision' | 'mode' | 'startedAt'> & {
+  slide?: Slide;
+  textEffects?: TextEffects;
+  lyricRange?: LyricRange;
+  songLines?: boolean;
+  layout?: OutputLayout;
+  logoId: string | null;
+  stage?: { title?: string; next?: Slide; currentRepeat?: RepeatPosition; nextRepeat?: RepeatPosition; timerEndAt: number | null; uiLanguage: 'en' | 'ro'; clock?: boolean; nextCue?: boolean };
+};
+export type Action = 'preview' | 'take' | 'next' | 'previous' | 'jump' | 'black' | 'clear' | 'logo' | 'resume' | 'take-preview' | 'return-preview' | 'next-part' | 'previous-part';
+export type Display = { id: number; label: string; width: number; height: number; primary: boolean; operator: boolean; output: boolean; stage?: boolean; stream?: boolean };
+export type OutputRole = 'audience' | 'stream' | 'stage';
+export type OutputLayout = 'full' | 'lower-third' | 'stacked';
+export type OutputRoute = { id: number; role: OutputRole; layout?: OutputLayout };
+export type StageOptions = { clock: boolean; nextCue: boolean };
+export type OutputConfiguration = { routes: OutputRoute[]; timerEndAt: number | null; stage: StageOptions };
+export type Translation = { id: string; title: string; description: string; copyright: string; language: string; books: Record<number, string>; count: number; projectCopyright?: boolean; textColor?: string; font?: Font; bold?: boolean; italic?: boolean };
+export type Verse = {
+  book: number; chapter: number; verse: number; text: string; secondaryText: string | null; bookName: string;
+  translationTitle: string; copyright: string; secondaryBookName?: string; secondaryTitle?: string; secondaryCopyright?: string;
+};
+export type VerseQuery = { translation: string; book?: number; chapter?: number; verse?: number; endVerse?: number; secondary?: string; query?: string };
+export type Media = { id: string; name: string; extension: string; contentType: string; type: 'image' | 'video' };
+export type Scope = 'library:read' | 'bible:read' | 'schedule:read' | 'schedule:write' | 'status:read' | 'preview:read' | 'displays:read' | 'live:control';
+export type Device = { id: string; name: string; scopes: Scope[]; pairedAt: string };
+export type ApiStatus = { url: string | null; devices: Device[] };
+export type ApiConfig = { mode: 'off' } | { mode: 'local'; port: number } | { mode: 'network'; host: string; port: number; certificate: string; key: string; address?: string };
+export type GlassPanelKind = 'schedule' | 'library' | 'preview' | 'live' | 'status' | 'dialog';
+type GlassRect = { x: number; y: number; width: number; height: number };
+export type GlassPanel = GlassRect & { kind: GlassPanelKind };
+export type GlassControl = GlassRect & { appearance?: 'primary' | 'selected' };
+export type GlassLayout = { width: number; height: number; panels: GlassPanel[]; controls: GlassControl[] };
+export type Bootstrap = { nativeGlass: boolean; workspaceGlass: boolean; reduceTransparency?: boolean; darkAppearance: boolean; systemAccent?: string; settings: Settings; profiles: Profile[]; translations: Translation[]; displays: Display[]; presentation: Presentation; api: ApiStatus; scopes: Scope[] };

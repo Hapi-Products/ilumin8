@@ -1,0 +1,25 @@
+.take-status {
+  min-height: 34px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 12px;
+  color: var(--muted);
+  font-size: .92rem;
+  font-weight: 600;
+}
+.take-status .status-dot { background: var(--live); }
+.guide-layout { display: grid; grid-template-columns: 185px minmax(0, 1fr); }
+.guide-layout nav { display: grid; align-content: start; gap: 3px; padding: 14px; border-inline-end: 1px solid var(--line); }
+.guide-layout nav button {
+  border: 0;
+  border-radius: 7px;
+  padding: 9px 10px;
+  background: transparent;
+  text-align: start;
+}
+.guide-layout nav button:hover { background: var(--hover); }
+.guide-layout nav button[aria-current="page"] { background: var(--selection); font-weight: 600; }
+.guide-topic { display: grid; align-content: start; gap: 12px; min-height: 200px; padding: 20px; }
+.guide-topic h3 { font-size: 1.2rem; }
+.guide-topic p { line-height: 1.5; }

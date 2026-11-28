@@ -1,0 +1,57 @@
+.stage-monitor {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1.55fr) minmax(0, 1fr);
+  height: 100%;
+  min-height: 0;
+  gap: clamp(8px, 1.5vh, 28px);
+  padding: clamp(12px, 3vw, 64px);
+  background: #000;
+  color: #f8f8fa;
+  cursor: none;
+}
+
+.stage-monitor-header, .stage-monitor-cue > header, .stage-monitor-time {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 1.25em;
+}
+
+.stage-monitor-header h1 {
+  margin: .15em 0 0;
+  overflow-wrap: anywhere;
+  font-size: clamp(1.25rem, 3.5vw, 5rem);
+}
+
+.stage-monitor-header p, .stage-monitor-time dt, .stage-monitor-cue > header {
+  font-size: clamp(.9rem, 1.45vw, 2.15rem);
+  color: #b6bfcd;
+}
+
+.stage-monitor-time { margin: 0; flex-shrink: 0; text-align: right; }
+.stage-monitor-time dd { margin: .1em 0 0; font-size: clamp(1.6rem, 4vw, 6rem); font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.stage-monitor-ended dd { color: #ff928c; }
+
+.stage-monitor-cue {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  min-height: 0;
+  padding: clamp(10px, 1.6vw, 30px);
+  border: 1px solid #343944;
+  border-radius: clamp(9px, 1.25vw, 20px);
+  background: #12151d;
+}
+
+.stage-monitor-cue h2 { font-size: inherit; color: #ffd363; }
+.stage-monitor-cue:last-child { background: #0c0e14; }
+.stage-monitor-cue:last-child h2 { color: #bbc8dd; }
+.stage-monitor-words { display: grid; position: relative; min-height: 0; place-items: center; }
+.stage-monitor-words > p { color: #b6bfcd; font-size: clamp(1rem, 2vw, 3rem); }
+.stage-monitor-words .stage-text-fit { inset: 6% 4%; }
+.stage-monitor-repeat { justify-self: end; padding: .16em .48em; border: 1px solid #8b7544; color: #ffde80; border-radius: .4em; font-size: clamp(1rem, 2vw, 2.4rem); font-weight: 650; font-variant-numeric: tabular-nums; }
+
+.stage-monitor-single { grid-template-rows: auto minmax(0, 1fr); }
+.stage-monitor-lower-third { grid-template-rows: auto minmax(0, 1fr) minmax(0, .6fr); }
+.stage-monitor-lower-third.stage-monitor-single { grid-template-rows: auto minmax(0, 1fr); }
+.stage-monitor-lower-third .stage-monitor-cue:first-of-type { align-self: end; height: min(28vh, 100%); }
+.stage-monitor-stacked .stage-monitor-words .stage-text.bilingual > div:last-child { border-top: 1px solid #ffffff42; padding-top: .4em; }

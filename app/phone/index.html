@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="light dark">
+  <title>Ilumin8 Remote</title>
+  <link rel="stylesheet" href="/remote.css">
+  <script src="/remote-scanner.js" defer></script>
+  <script src="/remote-songs.js" defer></script>
+  <script src="/remote.js" defer></script>
+</head>
+<body>
+  <header class="page-header">
+    <div class="heading-row viewport">
+      <h1>Ilumin8 Remote</h1>
+      <p id="connection" class="connection" role="status" data-state="connecting">Connecting…</p>
+    </div>
+  </header>
+  <main class="viewport">
+    <p id="notice" class="notice" role="status" hidden></p>
+    <nav id="phone-tabs" class="phone-tabs" aria-label="Companion" hidden>
+      <button id="show-slides" type="button" aria-pressed="true">Slides</button>
+      <button id="show-songs" type="button" aria-pressed="false">Songs</button>
+    </nav>
+    <div id="deck" hidden>
+      <div class="deck-heading">
+        <h2 id="deck-title" dir="auto"></h2>
+        <p id="slide-count" aria-live="polite"></p>
+      </div>
+      <section id="current" class="cue current-cue" aria-labelledby="current-label">
+        <h3 id="current-label">Current</h3>
+        <p class="cue-title" dir="auto" hidden></p>
+        <p class="cue-text" dir="auto" hidden></p>
+        <p class="cue-secondary" dir="auto" hidden></p>
+        <p class="cue-repeat" role="status" hidden></p>
+        <p class="cue-empty" hidden>No slide is live.</p>
+      </section>
+      <section id="next" class="cue next-cue" aria-labelledby="next-label">
+        <h3 id="next-label">Up next</h3>
+        <p class="cue-title" dir="auto" hidden></p>
+        <p class="cue-text" dir="auto" hidden></p>
+        <p class="cue-secondary" dir="auto" hidden></p>
+        <p class="cue-repeat" hidden></p>
+        <p class="cue-empty" hidden>No upcoming cue.</p>
+      </section>
+    </div>
+    <section id="phone-songs" aria-label="Schedule songs" hidden>
+      <div class="songs-heading">
+        <h2 id="song-schedule">Schedule</h2>
+        <button id="new-song" type="button" disabled class="song-action">Add song</button>
+      </div>
+      <p id="song-notice" class="song-notice" role="status" hidden></p>
+      <div id="song-library">
+        <input type="search" id="song-search" aria-label="Find songs" placeholder="Find songs" maxlength="300">
+        <ul id="song-results" class="song-results"></ul>
+      </div>
+      <form id="song-edit" hidden>
+        <div class="song-actions">
+          <button id="open-camera" type="button" class="song-action">Scan song</button>
+          <button id="choose-photo" type="button" class="song-action">Choose photo or PDF</button>
+          <input id="song-photo" type="file" accept="image/*,application/pdf,.pdf" hidden>
+        </div>
+        <div id="song-camera" hidden>
+          <div class="camera-view">
+            <video id="song-video" aria-label="Camera preview" muted playsinline autoplay></video>
+            <div class="camera-guide" aria-hidden="true"></div>
+          </div>
+          <p id="camera-hint" class="song-notice" role="status">Position the lyrics inside the guide.</p>
+          <div class="song-actions">
+            <label class="camera-auto"><input type="checkbox" id="auto-capture" checked> Auto capture</label>
+            <button id="take-photo" type="button" class="song-action">Take photo</button>
+            <button id="close-camera" type="button" class="song-action">Close camera</button>
+          </div>
+        </div>
+        <label>Song title<input id="song-title" dir="auto" type="text" required maxlength="200"></label>
+        <label>Lyrics<textarea id="song-lyrics" dir="auto" rows="8" required maxlength="18000"></textarea></label>
+        <p class="song-notice">Leave a blank line between verses.</p>
+        <div class="song-actions">
+          <button id="save-song" class="song-action primary" type="submit">Save and add</button>
+          <button id="cancel-song" class="song-action" type="button">Cancel</button>
+        </div>
+      </form>
+    </section>
+    <form id="stage-timer" class="stage-timer" aria-label="Stage countdown" hidden>
+      <div><h2>Stage timer</h2><output id="timer-value" for="timer-minutes">Timer off</output></div>
+      <label>Minutes <input id="timer-minutes" type="number" min="1" max="180" inputmode="numeric" required value="5"></label>
+      <button id="timer-start" class="song-action" type="submit">Start</button>
+      <button id="timer-clear" class="song-action" type="button">Clear</button>
+    </form>
+    <noscript>Enable JavaScript to connect the remote.</noscript>
+  </main>
+  <footer class="control-bar">
+    <div id="controls" class="controls viewport" aria-label="Slide controls" role="group" hidden>
+      <button id="previous" type="button" aria-label="Previous" disabled><span class="arrow arrow-left" aria-hidden="true"></span></button>
+      <button id="forward" class="forward" type="button" aria-label="Next" disabled><span class="arrow arrow-right" aria-hidden="true"></span></button>
+    </div>
+  </footer>
+</body>
+</html>

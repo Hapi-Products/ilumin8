@@ -1,0 +1,12 @@
+node_modules/
+dist/
+release/
+.DS_Store
+*.local
+test-results/
+
+sdk/dist/
+*.tgz
+
+build/macos-glass.node
+build/macos-settings.dylib
