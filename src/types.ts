@@ -11,10 +11,14 @@ type WorkspaceEvent =
   | { type: 'configuration'; settings: Settings }
   | { type: 'settings-panel'; panel: string; target?: string }
   | { type: 'settings-visibility'; visible: boolean }
+  | { type: 'library-docked'; tab: Settings['libraryTab'] }
+  | { type: 'new-library-song' | 'new-library-item' }
   | { type: 'operator-error'; message: string }
+  | { type: 'open-inbox-song' }
+  | { type: 'song-inbox' }
   | { type: 'stage-timer'; timerEndAt: number | null }
   | { type: 'stati'; status: StatiStatus }
-  | { type: 'displays' | 'library' | 'library-docked' | 'profiles' | 'schedules' | 'translations' | 'settings' | 'display-settings' | 'new-schedule' | 'song-folder' | 'wallpapers' | 'show-guide' | 'show-updates' | 'show-phone-remote' | 'toggle-output' | 'take-preview' | 'return-preview' | 'next-cue' | 'previous-cue' | 'clear-output' | 'search-scripture' | 'phone-participants' };
+  | { type: 'displays' | 'library' | 'profiles' | 'schedules' | 'translations' | 'settings' | 'display-settings' | 'new-schedule' | 'import-songs' | 'import-media' | 'song-folder' | 'wallpapers' | 'wallpaper-list' | 'show-guide' | 'show-updates' | 'show-phone-remote' | 'save-workspace-layout' | 'toggle-output' | 'take-preview' | 'return-preview' | 'next-cue' | 'previous-cue' | 'clear-output' | 'search-scripture' | 'phone-participants' };
 export type StatiProfile = { firstName: string; lastInitial?: string; avatar?: string };
 export const statiProfileName = (person: StatiProfile) => person.firstName + (person.lastInitial ? ' ' + person.lastInitial + '.' : '');
 export type StatiStatus = {
@@ -45,6 +49,7 @@ export type UpdateState = {
   nextVersion?: string;
   percent?: number;
 };
+export type SongInboxStatus = { folder: string | null; notice?: string };
 export type SongFolderStatus = {
   connected: { folder: string; provider: string } | null;
   choices: { id: string; label: string; provider: string }[];

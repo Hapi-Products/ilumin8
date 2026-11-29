@@ -12,6 +12,7 @@ private struct SettingsSidebarContent: Decodable {
         let id: String
         let title: String
         let section: String?
+        let category: Section
     }
 
     struct Section: Decodable, Identifiable {
@@ -19,6 +20,23 @@ private struct SettingsSidebarContent: Decodable {
         let title: String
         let symbol: String
         let destinations: [Destination]
+
+        var tileColor: NSColor {
+            switch id {
+            case "appearance": .systemIndigo
+            case "profiles": .systemPurple
+            case "bible": .systemOrange
+            case "library": .systemBlue
+            case "displays": .systemTeal
+            case "backgrounds": .systemPink
+            case "shortcuts": .systemGray
+            case "features": .systemGreen
+            case "api": .systemCyan
+            case "backup": .systemBrown
+            case "updates": .systemMint
+            default: .systemGray
+            }
+        }
 
         var group: Group {
             switch id {
@@ -45,11 +63,14 @@ private struct SettingsSidebarContent: Decodable {
     let account: Account?
     let accent: String?
 
-    var tint: Color {
+    private var accentColor: NSColor {
         guard let accent, accent.count == 7, accent.first == "#",
-              let rgb = UInt32(accent.dropFirst(), radix: 16) else { return .accentColor }
-        return Color(red: Double(rgb >> 16) / 255, green: Double((rgb >> 8) & 255) / 255, blue: Double(rgb & 255) / 255)
+              let rgb = UInt32(accent.dropFirst(), radix: 16) else { return .controlAccentColor }
+        return NSColor(srgbRed: Double(rgb >> 16) / 255, green: Double((rgb >> 8) & 255) / 255,
+                       blue: Double(rgb & 255) / 255, alpha: 1)
     }
+
+    var tint: Color { Color(nsColor: accentColor) }
 
     static func words(_ value: String) -> [Substring] {
         value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
@@ -63,10 +84,10 @@ private struct SettingsSidebarContent: Decodable {
         }
         return sections.flatMap { section -> [SearchResult] in
             var matches = section.destinations.filter { matching([$0.title] + $0.keywords) }.map {
-                SearchResult(id: section.id + ":" + $0.id, title: $0.title, section: section.title)
+                SearchResult(id: section.id + ":" + $0.id, title: $0.title, section: section.title, category: section)
             }
             if matching([section.title]) {
-                matches.append(SearchResult(id: section.id, title: section.title, section: nil))
+                matches.append(SearchResult(id: section.id, title: section.title, section: nil, category: section))
             }
             return matches
         }
@@ -179,10 +200,13 @@ private struct SettingsSidebar: View {
             LazyVStack(alignment: .leading, spacing: 3) {
                 ForEach(results) { result in
                     Button { model.openSearchResult(result) } label: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(result.title).font(.system(size: 13, weight: .medium))
-                            if let section = result.section {
-                                Text(section).font(.system(size: 11)).foregroundStyle(.secondary)
+                        HStack(spacing: 8) {
+                            categoryTile(result.category)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(result.title).font(.body.weight(.medium))
+                                if let section = result.section {
+                                    Text(section).font(.caption).foregroundStyle(.secondary)
+                                }
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -209,7 +233,7 @@ private struct SettingsSidebar: View {
                         Circle().fill(model.content.tint.opacity(0.16))
                             .overlay {
                                 Text(String(account.name.prefix(1)).uppercased())
-                                    .font(.system(size: 17, weight: .semibold)).foregroundStyle(model.content.tint)
+                                    .font(.system(size: 17, weight: .semibold)).foregroundStyle(.primary)
                             }
                     }
                 }
@@ -233,22 +257,19 @@ private struct SettingsSidebar: View {
     }
 
     private func sidebarList(_ sections: [SettingsSidebarContent.Section]) -> some View {
-        return List(selection: $model.selected) {
+        List(selection: $model.selected) {
             ForEach(SettingsSidebarContent.Group.allCases, id: \.self) { group in
                 let rows = sections.filter { $0.group == group }
                 if !rows.isEmpty {
                     Section {
                         ForEach(rows) { section in
+                            let selected = section.id == model.selected
                             Label {
-                                Text(section.title).lineLimit(1)
+                                Text(section.title)
+                                    .fontWeight(selected ? .semibold : nil)
+                                    .lineLimit(1)
                             } icon: {
-                                Image(systemName: section.symbol)
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .symbolRenderingMode(.monochrome)
-                                    .foregroundStyle(model.content.tint)
-                                    .frame(width: 25, height: 25)
-                                    .background(model.content.tint.opacity(0.16), in: RoundedRectangle(cornerRadius: 6))
-                                    .accessibilityHidden(true)
+                                categoryTile(section, selected: selected)
                             }
                             .tag(section.id)
                         }
@@ -257,6 +278,34 @@ private struct SettingsSidebar: View {
             }
         }
         .listStyle(.sidebar)
+    }
+
+    private func categoryTile(_ section: SettingsSidebarContent.Section, selected: Bool = false) -> some View {
+        let color = section.tileColor
+        let ink = NSColor(name: nil) { appearance in
+            var foreground = NSColor.white
+            appearance.performAsCurrentDrawingAppearance {
+                guard let rgb = color.usingColorSpace(.sRGB) else { return }
+                func linear(_ value: Double) -> Double {
+                    value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+                }
+                let luminance = 0.2126 * linear(rgb.redComponent) + 0.7152 * linear(rgb.greenComponent) + 0.0722 * linear(rgb.blueComponent)
+                foreground = luminance > 0.179 ? .black : .white
+            }
+            return foreground
+        }
+        return Image(systemName: section.symbol)
+            .font(.system(size: 12, weight: .semibold))
+            .symbolRenderingMode(.monochrome)
+            .foregroundStyle(Color(nsColor: ink))
+            .frame(width: 24, height: 24)
+            .background(Color(nsColor: color), in: RoundedRectangle(cornerRadius: 6))
+            .overlay {
+                if selected {
+                    RoundedRectangle(cornerRadius: 7).strokeBorder(model.content.tint, lineWidth: 1.5).padding(-2)
+                }
+            }
+            .accessibilityHidden(true)
     }
 }
 

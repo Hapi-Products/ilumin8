@@ -1,4 +1,4 @@
-const { readdirSync, statSync } = require('node:fs');
+const { readFileSync, readdirSync, statSync } = require('node:fs');
 const { basename, dirname, isAbsolute, join, resolve } = require('node:path');
 
 function isDirectory(path) {
@@ -6,31 +6,53 @@ function isDirectory(path) {
   catch { return false; }
 }
 
+function dropboxRoots(home, platform, env) {
+  const configs = platform === 'darwin'
+    ? [join(home, '.dropbox', 'info.json')]
+    : [env.APPDATA, env.LOCALAPPDATA].filter(isDirectory).map(root => join(root, 'Dropbox', 'info.json'));
+  return configs.flatMap(file => {
+    try {
+      if (statSync(file).size > 65536) return [];
+      const info = JSON.parse(readFileSync(file, 'utf8'));
+      return [info.personal?.path, info.business?.path].filter(isDirectory);
+    } catch { return []; }
+  });
+}
+
 function songFolderChoices(home, platform = process.platform, env = process.env) {
   const found = [];
+  const unique = new Set();
+  function add(id, provider, root) {
+    if (!isDirectory(root)) return;
+    const normalized = resolve(root);
+    const key = platform === 'win32' ? normalized.toLowerCase() : normalized;
+    if (unique.has(key)) return;
+    unique.add(key);
+    found.push({ id, provider, root });
+  }
   if (platform === 'darwin') {
     const icloud = join(home, 'Library', 'Mobile Documents', 'com~apple~CloudDocs');
-    if (isDirectory(icloud)) found.push({ id: 'icloud', provider: 'iCloud Drive', root: icloud });
+    add('icloud', 'iCloud Drive', icloud);
     const cloudStorage = join(home, 'Library', 'CloudStorage');
     let names = [];
     try { names = readdirSync(cloudStorage); } catch {}
-    for (const name of names.filter(name => name.startsWith('OneDrive-')).sort()) {
-      const root = join(cloudStorage, name);
-      if (isDirectory(root)) found.push({ id: 'onedrive-' + name, provider: 'OneDrive', root });
+    for (const name of names.sort()) {
+      if (name.startsWith('OneDrive-')) add('onedrive-' + name, 'OneDrive', join(cloudStorage, name));
+      if (name.startsWith('GoogleDrive-')) add('googledrive-' + name, 'Google Drive', join(cloudStorage, name, 'My Drive'));
     }
+    const configured = dropboxRoots(home, platform, env);
+    const fallback = names.filter(name => /^Dropbox(?:$|[ -])/.test(name)).map(name => join(cloudStorage, name));
+    (configured.length ? configured : fallback).forEach((root, index) => add('dropbox-' + index, 'Dropbox', root));
   } else if (platform === 'win32') {
     const paths = [env.OneDrive, env.OneDriveConsumer, env.OneDriveCommercial, join(home, 'OneDrive')];
-    const unique = new Set();
-    for (const root of paths.filter(isDirectory)) {
-      const key = resolve(root).toLowerCase();
-      if (unique.has(key)) continue;
-      unique.add(key);
-      found.push({ id: 'onedrive-' + found.length, provider: 'OneDrive', root });
-    }
+    for (const root of paths) add('onedrive-' + found.length, 'OneDrive', root);
+    add('googledrive', 'Google Drive', join(home, 'Google Drive'));
+    const configured = dropboxRoots(home, platform, env);
+    (configured.length ? configured : [join(home, 'Dropbox')]).forEach((root, index) => add('dropbox-' + index, 'Dropbox', root));
   }
-  const multipleOneDrive = found.filter(choice => choice.provider === 'OneDrive').length > 1;
   return found.map(choice => ({
-    ...choice, label: multipleOneDrive && choice.provider === 'OneDrive' ? basename(choice.root) : choice.provider
+    ...choice, label: found.filter(entry => entry.provider === choice.provider).length > 1
+      ? (choice.provider === 'Google Drive' ? basename(dirname(choice.root)) : basename(choice.root)) : choice.provider
   }));
 }
 

@@ -11,14 +11,91 @@ static NSString *const LiveBlink = @"song-live-blink";
 static NSString *const ShelfItem = @"com.ciani01.ilumin8.operator-tools";
 
 API_AVAILABLE(macos(26.0))
-@interface Ilumin8GlassShelf : NSGlassEffectView
+@interface Ilumin8ToolbarButton : NSView
+@property(nonatomic, readonly) NSButton *button;
+- (instancetype)initWithSymbol:(NSString *)symbol target:(id)target action:(SEL)action toggle:(BOOL)toggle;
+- (void)setSelectedTint:(NSColor *)tint;
 @end
 
-static const CGFloat ShelfWidth = 152;
-static const CGFloat ShelfHeight = 40;
+static NSImage *ToolbarSymbol(NSString *name) {
+    NSImageSymbolConfiguration *configuration = [NSImageSymbolConfiguration configurationWithPointSize:16 weight:NSFontWeightMedium];
+    return [[NSImage imageWithSystemSymbolName:name accessibilityDescription:nil] imageWithSymbolConfiguration:configuration];
+}
 
-@implementation Ilumin8GlassShelf
-- (NSSize)intrinsicContentSize { return NSMakeSize(ShelfWidth, ShelfHeight); }
+static double LinearGlassColor(double value) {
+    return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4);
+}
+
+@implementation Ilumin8ToolbarButton {
+    NSColor *_selectedTint;
+}
+- (instancetype)initWithSymbol:(NSString *)symbol target:(id)target action:(SEL)action toggle:(BOOL)toggle {
+    self = [super initWithFrame:NSMakeRect(0, 0, 34, 34)];
+    if (!self) return nil;
+    self.wantsLayer = YES;
+    self.layer.cornerRadius = 17;
+    _button = [NSButton buttonWithImage:ToolbarSymbol(symbol) target:target action:action];
+    if (toggle) [_button setButtonType:NSButtonTypePushOnPushOff];
+    _button.imagePosition = NSImageOnly;
+    _button.bordered = NO;
+    _button.contentTintColor = NSColor.labelColor;
+    _button.frame = self.bounds;
+    _button.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    [self addSubview:_button];
+    return self;
+}
+- (NSSize)intrinsicContentSize { return NSMakeSize(34, 34); }
+
+- (void)updateSelectionAppearance {
+    [self.effectiveAppearance performAsCurrentDrawingAppearance:^{
+        NSColor *rgb = [self->_selectedTint colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+        self.layer.backgroundColor = rgb.CGColor;
+        if (!rgb) {
+            self->_button.contentTintColor = NSColor.labelColor;
+            return;
+        }
+        double luminance = 0.2126 * LinearGlassColor(rgb.redComponent) + 0.7152 * LinearGlassColor(rgb.greenComponent) +
+            0.0722 * LinearGlassColor(rgb.blueComponent);
+        self->_button.contentTintColor = luminance > 0.179 ? NSColor.blackColor : NSColor.whiteColor;
+    }];
+}
+
+- (void)setSelectedTint:(NSColor *)tint {
+    if (_selectedTint == tint || [_selectedTint isEqual:tint]) return;
+    _selectedTint = tint;
+    [self updateSelectionAppearance];
+}
+
+- (void)viewDidChangeEffectiveAppearance {
+    [super viewDidChangeEffectiveAppearance];
+    [self updateSelectionAppearance];
+}
+@end
+
+API_AVAILABLE(macos(26.0))
+@interface Ilumin8ToolbarGlassGroup : NSGlassEffectView
+- (instancetype)initWithViews:(NSArray<NSView *> *)views;
+@end
+
+@implementation Ilumin8ToolbarGlassGroup
+- (instancetype)initWithViews:(NSArray<NSView *> *)views {
+    NSStackView *stack = [NSStackView stackViewWithViews:views];
+    stack.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    stack.alignment = NSLayoutAttributeCenterY;
+    stack.spacing = 2;
+    stack.edgeInsets = NSEdgeInsetsMake(2, 3, 2, 3);
+    NSSize size = stack.fittingSize;
+    self = [super initWithFrame:NSMakeRect(0, 0, size.width, size.height)];
+    if (!self) return nil;
+    self.style = NSGlassEffectViewStyleRegular;
+    self.cornerRadius = size.height / 2;
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270000
+    if (@available(macOS 27.0, *)) self.effectIsInteractive = YES;
+#endif
+    self.contentView = stack;
+    return self;
+}
+- (NSSize)intrinsicContentSize { return self.contentView.fittingSize; }
 @end
 
 API_AVAILABLE(macos(26.0))
@@ -26,6 +103,9 @@ API_AVAILABLE(macos(26.0))
 - (instancetype)initWithEnvironment:(napi_env)env callback:(napi_value)callback;
 - (void)useRomanian:(BOOL)romanian;
 - (void)showOutputState:(BOOL)enabled songLive:(BOOL)songLive;
+- (void)showLibrary:(BOOL)library schedule:(BOOL)schedule
+   saveLayout:(BOOL)save withPayment:(BOOL)payment paymentLive:(BOOL)paymentLive accent:(NSString *)accent;
+- (void)dispatch:(const char *)panel;
 - (void)invalidate;
 #ifdef ILUMIN8_NATIVE_TEST
 - (void)testClickDisplays:(BOOL)displays;
@@ -54,11 +134,16 @@ static void InvalidateToolbar(void *data) {
     BOOL _songLive;
     NSView *_liveIndicator;
     id _motionObserver;
-    NSButton *_wallpaper;
-    NSButton *_displays;
-    NSButton *_output;
+    Ilumin8ToolbarButton *_library;
+    Ilumin8ToolbarButton *_schedule;
+    Ilumin8ToolbarButton *_saveLayout;
+    Ilumin8ToolbarButton *_payment;
+    Ilumin8ToolbarButton *_wallpaper;
+    Ilumin8ToolbarButton *_displays;
+    Ilumin8ToolbarButton *_output;
     BOOL _enabled;
-    NSButton *_settings;
+    Ilumin8ToolbarButton *_settings;
+    Ilumin8ToolbarGlassGroup *_tools;
 }
 - (instancetype)initWithEnvironment:(napi_env)env callback:(napi_value)callback {
     self = [super init];
@@ -101,6 +186,10 @@ static void InvalidateToolbar(void *data) {
     if (_dispatcher) napi_call_threadsafe_function(_dispatcher, (void *)panel, napi_tsfn_nonblocking);
 }
 
+- (void)toggleLibrary:(id)sender { [self dispatch:"toggle-library"]; }
+- (void)toggleSchedule:(id)sender { [self dispatch:"toggle-schedule"]; }
+- (void)saveLayout:(id)sender { [self dispatch:"save-workspace-layout"]; }
+- (void)togglePayment:(id)sender { [self dispatch:"toggle-payment"]; }
 - (void)showWallpaper:(id)sender { [self dispatch:"wallpapers"]; }
 - (void)showDisplays:(id)sender { [self dispatch:"displays"]; }
 - (void)showSettings:(id)sender { [self dispatch:"settings"]; }
@@ -123,22 +212,51 @@ static void InvalidateToolbar(void *data) {
 }
 
 - (void)showOutputState:(BOOL)enabled songLive:(BOOL)songLive {
-    _enabled = enabled;
-    _songLive = songLive;
-    [self updateLiveIndicator];
-    NSImageSymbolConfiguration *configuration = [NSImageSymbolConfiguration configurationWithPointSize:17 weight:NSFontWeightMedium];
-    _output.image = [[NSImage imageWithSystemSymbolName:enabled ? @"record.circle.fill" : @"record.circle" accessibilityDescription:nil] imageWithSymbolConfiguration:configuration];
-    _output.contentTintColor = enabled ? NSColor.systemRedColor : nil;
-    [self useRomanian:_romanian];
+    if (_songLive != songLive) {
+        _songLive = songLive;
+        [self updateLiveIndicator];
+    }
+    if (_enabled != enabled) {
+        _enabled = enabled;
+        _output.button.image = ToolbarSymbol(enabled ? @"record.circle.fill" : @"record.circle");
+        _output.button.state = enabled ? NSControlStateValueOn : NSControlStateValueOff;
+        [self useRomanian:_romanian];
+    }
+}
+
+- (void)showLibrary:(BOOL)library schedule:(BOOL)schedule
+   saveLayout:(BOOL)save withPayment:(BOOL)payment paymentLive:(BOOL)paymentLive accent:(NSString *)accent {
+    unsigned rgba;
+    NSColor *tint = NSColor.controlAccentColor;
+    if (accent.length == 7 && [accent hasPrefix:@"#"] &&
+        [[NSScanner scannerWithString:[accent substringFromIndex:1]] scanHexInt:&rgba]) {
+        tint = [NSColor colorWithSRGBRed:((rgba >> 16) & 0xff) / 255.0 green:((rgba >> 8) & 0xff) / 255.0 blue:(rgba & 0xff) / 255.0 alpha:1];
+    }
+    _library.button.state = library ? NSControlStateValueOn : NSControlStateValueOff;
+    _schedule.button.state = schedule ? NSControlStateValueOn : NSControlStateValueOff;
+    [_library setSelectedTint:library ? tint : nil];
+    [_schedule setSelectedTint:schedule ? tint : nil];
+    if (_saveLayout.hidden == save) {
+        _saveLayout.hidden = !save;
+        [_tools invalidateIntrinsicContentSize];
+    }
+    _payment.button.enabled = payment;
+    _payment.button.state = paymentLive ? NSControlStateValueOn : NSControlStateValueOff;
+    [_payment setSelectedTint:paymentLive ? tint : nil];
+    [_output setSelectedTint:_enabled ? tint : nil];
 }
 
 #ifdef ILUMIN8_NATIVE_TEST
 - (void)testClickDisplays:(BOOL)displays {
-    NSButton *button = displays ? _displays : _settings;
+    NSButton *button = displays ? _displays.button : _settings.button;
     [button performClick:nil];
 }
 - (void)testClickToolbarItem:(NSString *)name {
-    if ([name isEqualToString:@"wallpapers"]) [_wallpaper performClick:nil];
+    if ([name isEqualToString:@"wallpapers"]) [_wallpaper.button performClick:nil];
+    if ([name isEqualToString:@"library"]) [_library.button performClick:nil];
+    if ([name isEqualToString:@"schedule"]) [_schedule.button performClick:nil];
+    if ([name isEqualToString:@"save-layout"]) [_saveLayout.button performClick:nil];
+    if ([name isEqualToString:@"payment"]) [_payment.button performClick:nil];
 }
 - (int)testSongLive {
     if (!_liveIndicator.superview) return -1;
@@ -150,19 +268,27 @@ static void InvalidateToolbar(void *data) {
 - (void)useRomanian:(BOOL)romanian {
     _romanian = romanian;
     [_liveIndicator setAccessibilityLabel:romanian ? @"Cântare în direct" : @"Song live"];
+    _library.button.toolTip = romanian ? @"Bibliotecă" : @"Library";
+    [_library.button setAccessibilityLabel:_library.button.toolTip];
+    _schedule.button.toolTip = romanian ? @"Program" : @"Schedule";
+    [_schedule.button setAccessibilityLabel:_schedule.button.toolTip];
+    _saveLayout.button.toolTip = romanian ? @"Salvează aspectul spațiului de lucru" : @"Save workspace layout";
+    [_saveLayout.button setAccessibilityLabel:_saveLayout.button.toolTip];
+    _payment.button.toolTip = romanian ? @"Diapozitiv pentru donații" : @"Payment slide";
+    [_payment.button setAccessibilityLabel:_payment.button.toolTip];
     NSString *wallpapers = romanian ? @"Fundaluri" : @"Wallpapers";
-    _wallpaper.toolTip = wallpapers;
-    [_wallpaper setAccessibilityLabel:wallpapers];
+    _wallpaper.button.toolTip = wallpapers;
+    [_wallpaper.button setAccessibilityLabel:wallpapers];
     NSString *displays = romanian ? @"Ecranul publicului" : @"Audience output";
     NSString *settings = romanian ? @"Setări" : @"Settings";
     NSString *live = _enabled ? (romanian ? @"Oprește ecranele" : @"Disable live displays")
                              : (romanian ? @"Pornește ecranele" : @"Enable live displays");
-    _output.toolTip = live;
-    [_output setAccessibilityLabel:live];
-    _displays.toolTip = displays;
-    [_displays setAccessibilityLabel:displays];
-    _settings.toolTip = settings;
-    [_settings setAccessibilityLabel:settings];
+    _output.button.toolTip = live;
+    [_output.button setAccessibilityLabel:live];
+    _displays.button.toolTip = displays;
+    [_displays.button setAccessibilityLabel:displays];
+    _settings.button.toolTip = settings;
+    [_settings.button setAccessibilityLabel:settings];
 }
 
 - (NSArray<NSToolbarItemIdentifier> *)toolbarAllowedItemIdentifiers:(NSToolbar *)toolbar {
@@ -185,7 +311,10 @@ static void InvalidateToolbar(void *data) {
         [_liveIndicator setAccessibilityRole:NSAccessibilityImageRole];
         [_liveIndicator.widthAnchor constraintEqualToConstant:8].active = YES;
         [_liveIndicator.heightAnchor constraintEqualToConstant:8].active = YES;
-        NSStackView *brand = [NSStackView stackViewWithViews:@[name, _liveIndicator]];
+        _library = [[Ilumin8ToolbarButton alloc] initWithSymbol:@"sidebar.left" target:self action:@selector(toggleLibrary:) toggle:YES];
+        _schedule = [[Ilumin8ToolbarButton alloc] initWithSymbol:@"list.bullet.rectangle" target:self action:@selector(toggleSchedule:) toggle:YES];
+        Ilumin8ToolbarGlassGroup *sidebarTools = [[Ilumin8ToolbarGlassGroup alloc] initWithViews:@[_library, _schedule]];
+        NSStackView *brand = [NSStackView stackViewWithViews:@[name, _liveIndicator, sidebarTools]];
         brand.orientation = NSUserInterfaceLayoutOrientationHorizontal;
         brand.alignment = NSLayoutAttributeCenterY;
         brand.spacing = 8;
@@ -205,42 +334,20 @@ static void InvalidateToolbar(void *data) {
 
     NSToolbarItem *item = [[NSToolbarItem alloc] initWithItemIdentifier:identifier];
     item.label = @"Ilumin8";
+    item.style = NSToolbarItemStylePlain;
+    item.bordered = NO;
     item.visibilityPriority = NSToolbarItemVisibilityPriorityHigh;
 
-    Ilumin8GlassShelf *glass = [[Ilumin8GlassShelf alloc] initWithFrame:NSMakeRect(0, 0, ShelfWidth, ShelfHeight)];
-    glass.style = NSGlassEffectViewStyleRegular;
-    glass.cornerRadius = ShelfHeight / 2;
-#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270000
-    if (@available(macOS 27.0, *)) glass.effectIsInteractive = YES;
-#endif
-    NSView *content = [[NSView alloc] initWithFrame:glass.bounds];
-    NSImageSymbolConfiguration *symbol = [NSImageSymbolConfiguration configurationWithPointSize:17 weight:NSFontWeightMedium];
-    NSImage *displayImage = [[NSImage imageWithSystemSymbolName:@"display" accessibilityDescription:nil] imageWithSymbolConfiguration:symbol];
-    NSImage *settingsImage = [[NSImage imageWithSystemSymbolName:@"gearshape" accessibilityDescription:nil] imageWithSymbolConfiguration:symbol];
-    NSImage *wallpaperImage = [[NSImage imageWithSystemSymbolName:@"photo" accessibilityDescription:nil] imageWithSymbolConfiguration:symbol];
-    _wallpaper = [NSButton buttonWithImage:wallpaperImage target:self action:@selector(showWallpaper:)];
-    _wallpaper.bordered = NO;
-    _wallpaper.imagePosition = NSImageOnly;
-    _wallpaper.frame = NSMakeRect(4, 1, 36, 38);
-    _displays = [NSButton buttonWithImage:displayImage target:self action:@selector(showDisplays:)];
-    _displays.bordered = NO;
-    _displays.imagePosition = NSImageOnly;
-    _displays.frame = NSMakeRect(40, 1, 36, 38);
-    _output = [NSButton buttonWithImage:displayImage target:self action:@selector(toggleOutput:)];
-    _output.bordered = NO;
-    _output.imagePosition = NSImageOnly;
-    _output.frame = NSMakeRect(76, 1, 36, 38);
-    _settings = [NSButton buttonWithImage:settingsImage target:self action:@selector(showSettings:)];
-    _settings.bordered = NO;
-    _settings.imagePosition = NSImageOnly;
-    _settings.frame = NSMakeRect(112, 1, 36, 38);
-    [content addSubview:_wallpaper];
-    [content addSubview:_displays];
-    [content addSubview:_output];
-    [content addSubview:_settings];
-    glass.contentView = content;
-    item.view = glass;
-    [self showOutputState:NO songLive:NO];
+    _saveLayout = [[Ilumin8ToolbarButton alloc] initWithSymbol:@"checkmark" target:self action:@selector(saveLayout:) toggle:NO];
+    _payment = [[Ilumin8ToolbarButton alloc] initWithSymbol:@"gift" target:self action:@selector(togglePayment:) toggle:YES];
+    _payment.button.enabled = NO;
+    _wallpaper = [[Ilumin8ToolbarButton alloc] initWithSymbol:@"photo" target:self action:@selector(showWallpaper:) toggle:NO];
+    _displays = [[Ilumin8ToolbarButton alloc] initWithSymbol:@"display" target:self action:@selector(showDisplays:) toggle:NO];
+    _output = [[Ilumin8ToolbarButton alloc] initWithSymbol:@"record.circle" target:self action:@selector(toggleOutput:) toggle:YES];
+    _settings = [[Ilumin8ToolbarButton alloc] initWithSymbol:@"gearshape" target:self action:@selector(showSettings:) toggle:NO];
+    _tools = [[Ilumin8ToolbarGlassGroup alloc] initWithViews:@[_saveLayout, _payment, _wallpaper, _displays, _output, _settings]];
+    item.view = _tools;
+    [self useRomanian:_romanian];
     return item;
 }
 @end
@@ -266,7 +373,7 @@ static NSString *ScheduleSheetString(napi_env env, napi_value value) {
     return [[NSString alloc] initWithBytes:bytes length:length encoding:NSUTF8StringEncoding];
 }
 
-static void CompleteScheduleSheet(napi_env env, napi_value callback, void *deferred, void *data) {
+static void CompleteNativeTextDialog(napi_env env, napi_value callback, void *deferred, void *data) {
     NSString *name = (__bridge_transfer NSString *)data;
     if (!env) return;
     napi_value result;
@@ -294,7 +401,7 @@ static napi_value ShowScheduleSheet(napi_env env, napi_callback_info info) {
     if (napi_create_promise(env, &deferred, &promise) != napi_ok ||
         napi_create_string_utf8(env, "Ilumin8 schedule sheet", NAPI_AUTO_LENGTH, &resource) != napi_ok ||
         napi_create_threadsafe_function(env, NULL, NULL, resource, 1, 1, NULL, NULL,
-            deferred, CompleteScheduleSheet, &dispatcher) != napi_ok) return NULL;
+            deferred, CompleteNativeTextDialog, &dispatcher) != napi_ok) return NULL;
     napi_unref_threadsafe_function(env, dispatcher);
 
     NSAlert *alert = [[NSAlert alloc] init];
@@ -335,6 +442,8 @@ static napi_value ShowScheduleSheet(napi_env env, napi_callback_info info) {
     [field selectText:nil];
     return promise;
 }
+
+#include "macos-color-picker.h"
 
 #ifdef ILUMIN8_NATIVE_TEST
 static napi_value TestScheduleSheet(napi_env env, napi_callback_info info) {
@@ -381,7 +490,7 @@ static napi_value AttachToolbar(napi_env env, napi_callback_info info) {
                     window.toolbarStyle = NSWindowToolbarStyleUnified;
                     window.toolbar = toolbar;
                     for (NSToolbarItem *item in toolbar.items) {
-                        if ([item.view isKindOfClass:[NSGlassEffectView class]]) attached = YES;
+                        if ([item.view isKindOfClass:[Ilumin8ToolbarGlassGroup class]]) attached = YES;
                     }
                     if (attached) {
                         window.titleVisibility = NSWindowTitleHidden;
@@ -416,15 +525,21 @@ static napi_value LocalizeToolbar(napi_env env, napi_callback_info info) {
 static napi_value UpdateOperatorToolbar(napi_env env, napi_callback_info info) {
 #if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
     if (@available(macOS 26.0, *)) {
-        size_t count = 3;
-        napi_value args[3];
-        bool enabled, songLive;
-        if (napi_get_cb_info(env, info, &count, args, NULL, NULL) == napi_ok && count == 3 &&
+        size_t count = 9;
+        napi_value args[9];
+        bool enabled, songLive, library, schedule, save, payment, paymentLive;
+        if (napi_get_cb_info(env, info, &count, args, NULL, NULL) == napi_ok && count == 9 &&
             napi_get_value_bool(env, args[1], &enabled) == napi_ok &&
-            napi_get_value_bool(env, args[2], &songLive) == napi_ok) {
+            napi_get_value_bool(env, args[2], &songLive) == napi_ok &&
+            napi_get_value_bool(env, args[3], &library) == napi_ok &&
+            napi_get_value_bool(env, args[4], &schedule) == napi_ok &&
+            napi_get_value_bool(env, args[5], &save) == napi_ok &&
+            napi_get_value_bool(env, args[6], &payment) == napi_ok &&
+            napi_get_value_bool(env, args[7], &paymentLive) == napi_ok) {
             NSWindow *window = WindowFromHandle(env, args[0]);
             Ilumin8Toolbar *toolbar = window ? objc_getAssociatedObject(window, ToolbarKey) : nil;
             [toolbar showOutputState:enabled songLive:songLive];
+            [toolbar showLibrary:library schedule:schedule saveLayout:save withPayment:payment paymentLive:paymentLive accent:ScheduleSheetString(env, args[8])];
         }
     }
 #endif
@@ -511,16 +626,20 @@ static napi_value RenderSymbol(napi_env env, napi_callback_info info) {
 
 #include "macos-workspace-glass.h"
 #include "macos-settings.h"
+#include "macos-library-toolbar.h"
 
 NAPI_MODULE_INIT() {
     napi_property_descriptor functions[] = {
         { "attach", NULL, AttachToolbar, NULL, NULL, NULL, napi_default, NULL },
         { "localize", NULL, LocalizeToolbar, NULL, NULL, NULL, napi_default, NULL },
         { "updateToolbar", NULL, UpdateOperatorToolbar, NULL, NULL, NULL, napi_default, NULL },
+        { "attachLibraryToolbar", NULL, AttachLibraryToolbar, NULL, NULL, NULL, napi_default, NULL },
+        { "libraryPointerDown", NULL, LibraryPointerDown, NULL, NULL, NULL, napi_default, NULL },
         { "renderSymbol", NULL, RenderSymbol, NULL, NULL, NULL, napi_default, NULL },
         { "attachWorkspace", NULL, AttachWorkspaceGlass, NULL, NULL, NULL, napi_default, NULL },
         { "layoutWorkspace", NULL, LayoutWorkspaceGlass, NULL, NULL, NULL, napi_default, NULL },
         { "reduceTransparency", NULL, WorkspaceGlassReduced, NULL, NULL, NULL, napi_default, NULL },
+        { "showBibleColorSheet", NULL, ShowBibleColorSheet, NULL, NULL, NULL, napi_default, NULL },
         { "showScheduleSheet", NULL, ShowScheduleSheet, NULL, NULL, NULL, napi_default, NULL },
         { "attachSettingsSidebar", NULL, AttachSettingsSidebar, NULL, NULL, NULL, napi_default, NULL },
         { "updateSettingsSidebar", NULL, UpdateSettingsSidebar, NULL, NULL, NULL, napi_default, NULL },
@@ -528,12 +647,14 @@ NAPI_MODULE_INIT() {
         { "fontFamilies", NULL, SystemFontFamilies, NULL, NULL, NULL, napi_default, NULL },
 #ifdef ILUMIN8_NATIVE_TEST
         { "testWorkspaceGlass", NULL, TestWorkspaceGlass, NULL, NULL, NULL, napi_default, NULL },
+        { "testBibleColorSheet", NULL, TestBibleColorSheet, NULL, NULL, NULL, napi_default, NULL },
         { "testScheduleSheet", NULL, TestScheduleSheet, NULL, NULL, NULL, napi_default, NULL },
         { "testSelectSettingsSidebar", NULL, TestSelectSettingsSidebar, NULL, NULL, NULL, napi_default, NULL },
 #endif
 #if defined(ILUMIN8_NATIVE_TEST) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
         { "testClick", NULL, TestClick, NULL, NULL, NULL, napi_default, NULL },
         { "testSongLive", NULL, TestSongLive, NULL, NULL, NULL, napi_default, NULL },
+        { "testLibraryToolbar", NULL, TestLibraryToolbar, NULL, NULL, NULL, napi_default, NULL },
 #endif
     };
     napi_define_properties(env, exports, sizeof(functions) / sizeof(functions[0]), functions);

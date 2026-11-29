@@ -8,6 +8,7 @@ const { dirname, join } = require('node:path');
 const { WebSocket, WebSocketServer } = require('ws');
 const { z } = require('zod');
 const { PhoneRemote, PhoneRemoteError } = require('./phone-remote.cjs');
+const { songPresentationSlides } = require('./song-order.mjs');
 
 const scopes = ['library:read', 'bible:read', 'schedule:read', 'schedule:write', 'status:read', 'preview:read', 'displays:read', 'live:control'];
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -288,6 +289,84 @@ class IntegrationServer {
     return schedule?.profileId === profileId ? schedule : this.store.schedules(profileId)[0];
   }
 
+  phoneScriptureTranslations(schedule) {
+    const profile = this.store.profiles().find(value => value.id === schedule.profileId);
+    const translations = this.store.translations();
+    const primary = translations.find(value => value.id === profile?.translation) ?? translations[0];
+    const secondary = translations.find(value => value.id === profile?.secondary && value.id !== primary?.id);
+    return { primary, secondary };
+  }
+
+  phoneService(session, canControl) {
+    if (!session.participant.verified) return {};
+    const schedule = this.activePhoneSchedule();
+    if (!schedule) return {};
+    const service = {
+      id: schedule.id, name: schedule.name,
+      entries: schedule.entries.map(({ id, item }) => ({ id, title: item.title, kind: item.kind })),
+      ...(canControl && session.slideAccess && session.participant.mixer ? { canTakeLive: true } : {})
+    };
+    if (!canControl || !session.scheduleAccess || !session.participant.canAddScripture) return { service };
+    const { primary } = this.phoneScriptureTranslations(schedule);
+    if (!primary) return { service };
+    return { service, scripture: { translationId: primary.id, books: Object.entries(primary.books).map(([id, name]) => ({ id: Number(id), name })) } };
+  }
+
+  takePhoneServiceItem(input) {
+    const { scheduleId, entryId, revision } = z.object({
+      scheduleId: z.string().min(1).max(128), entryId: z.string().min(1).max(128), revision: z.number().int().nonnegative()
+    }).strict().parse(input);
+    const schedule = this.activePhoneSchedule();
+    if (!schedule || schedule.id !== scheduleId || revision !== this.phone.snapshot().revision) {
+      throw new HttpError(409, 'The service or live cue changed. Check the screen and try again.');
+    }
+    const item = schedule.entries.find(entry => entry.id === entryId)?.item;
+    if (!item || !['song', 'scripture'].includes(item.kind)) throw new HttpError(404, 'That song or passage is no longer in this service.');
+    const profile = this.store.profiles().find(value => value.id === schedule.profileId);
+    const credit = item.kind === 'song' && item.source
+      ? [item.source.author, item.source.copyright, 'Resurse Creștine · CC BY-NC-SA 3.0'].filter(Boolean).join(' · ') : '';
+    const slides = songPresentationSlides(item).map(slide => ({
+      ...slide, theme: slide.theme ?? profile?.theme, font: slide.font ?? profile?.font, transition: slide.transition ?? profile?.transition,
+      ...(credit && { caption: [slide.caption, credit].filter(Boolean).join(' · ').slice(0, 18000) })
+    }));
+    this.presentation.command('take', { title: item.title, entryId, kind: item.kind, lowerThirdParts: item.lowerThirdParts, index: 0, slides });
+    return this.phone.snapshot();
+  }
+
+  addPhoneScripture(input, participant) {
+    const { scheduleId, translationId, book, chapter, verse, endVerse } = z.object({
+      scheduleId: z.string().min(1).max(128), translationId: z.string().min(1).max(128),
+      book: z.number().int().positive(), chapter: z.number().int().positive(),
+      verse: z.number().int().positive(), endVerse: z.number().int().positive()
+    }).strict().refine(value => value.endVerse >= value.verse && value.endVerse - value.verse < 200,
+      'Choose a verse range from one chapter.').parse(input);
+    const schedule = this.activePhoneSchedule();
+    if (!schedule || schedule.id !== scheduleId) throw new HttpError(409, 'The active service changed. Check the schedule and try again.');
+    const { primary, secondary } = this.phoneScriptureTranslations(schedule);
+    if (primary?.id !== translationId) throw new HttpError(409, 'The service translation changed. Choose the passage again.');
+    const rows = this.store.verses({ translation: primary.id, secondary: secondary?.id, book, chapter, verse, endVerse });
+    if (rows.length !== endVerse - verse + 1 || rows.some(row => !row.text.trim())) {
+      throw new HttpError(404, 'This translation does not have every verse in that range.');
+    }
+    const id = 'scripture:' + hash([primary.id, secondary?.id, book, chapter, verse, endVerse].join(':'));
+    const title = `${rows[0].bookName} ${chapter}:${verse}${endVerse === verse ? '' : '-' + endVerse}`;
+    if (schedule.entries.some(entry => entry.item.id === id)) return { title, added: false };
+    if (schedule.entries.length >= 150) throw new HttpError(409, 'This schedule is full.');
+    const item = { id, title, kind: 'scripture', language: primary.language, author: primary.title, slides: rows.map(row => {
+      const reference = ` ${chapter}:${row.verse}`;
+      const secondaryBook = row.secondaryBookName && row.secondaryBookName !== row.bookName ? ` (${row.secondaryBookName})` : '';
+      return {
+        id: id + ':' + row.verse, label: row.bookName + reference,
+        heading: row.bookName + secondaryBook + reference, text: row.text, translationId: primary.id,
+        secondary: secondary ? row.secondaryText ?? (primary.language === 'ro' ? 'Versetul lipsește în această traducere.' : 'Verse missing in this translation.') : undefined,
+        secondaryTranslationId: row.secondaryText == null ? undefined : secondary?.id
+      };
+    }) };
+    this.store.saveSchedule({ ...schedule, entries: [...schedule.entries, { item, addedBy: { id: participant.id, firstName: participant.firstName } }] });
+    this.changes.emit('change', 'schedules', 'schedule:read');
+    return { title, added: true };
+  }
+
   addPhoneSong(input, participant) {
     const body = z.object({
       scheduleId: z.string().min(1).max(128),
@@ -392,13 +471,14 @@ class IntegrationServer {
       const access = this.phone.access(session);
       const canControl = access === 'control';
       return json(res, 200, {
-        ...this.phone.snapshot(), ...(access === 'view' ? { access } : {}), ...(!session.slideAccess ? { slideAccess: false } : {}),
-        ...(canControl && session.scheduleAccess ? { scheduleAccess: true } : {}),
+        ...this.phone.snapshot(), ...this.phoneService(session, canControl), ...(access === 'view' ? { access } : {}), ...(!session.slideAccess ? { slideAccess: false } : {}),
+        ...(canControl && session.scheduleAccess && !session.participant.mixer ? { scheduleAccess: true } : {}),
         ...(canControl && session.timerAccess ? { timerAccess: true, timerEndAt: this.phoneTimer.read() } : {})
       });
     }
     if (path === '/remote/songs' && req.method === 'GET') {
-      this.phone.authenticate(authorization, { permission: 'scheduleAccess' });
+      const { participant } = this.phone.authenticate(authorization, { permission: 'scheduleAccess' });
+      if (participant.mixer) throw new HttpError(403, 'Mixer accounts use the active service.');
       const schedule = this.activePhoneSchedule();
       const query = params.get('q')?.slice(0, 300);
       const songs = this.store.items(query, 'song').slice(0, 30).map(({ id, title }) => ({ id, title }));
@@ -408,7 +488,22 @@ class IntegrationServer {
       this.phone.authenticate(authorization, { charge: false, permission: 'scheduleAccess' });
       const body = await readJson(req, 80000);
       const session = this.phone.authenticate(authorization, { permission: 'scheduleAccess' });
+      if (session.participant.mixer) throw new HttpError(403, 'Mixer accounts cannot upload or add songs to the service.');
       return json(res, 200, this.addPhoneSong(body, session.participant));
+    }
+    if (path === '/remote/schedule/live' && req.method === 'POST') {
+      this.phone.authenticate(authorization, { charge: false, permission: 'slideAccess' });
+      const body = await readJson(req, 1024);
+      const { participant } = this.phone.authenticate(authorization, { permission: 'slideAccess' });
+      if (!participant.verified || !participant.mixer) throw new HttpError(403, 'This action requires an approved Mixer account.');
+      return json(res, 200, this.takePhoneServiceItem(body));
+    }
+    if (path === '/remote/scripture/add' && req.method === 'POST') {
+      this.phone.authenticate(authorization, { charge: false, permission: 'scheduleAccess' });
+      const body = await readJson(req, 1024);
+      const { participant } = this.phone.authenticate(authorization, { permission: 'scheduleAccess' });
+      if (!participant.verified || !participant.canAddScripture) throw new HttpError(403, 'A paired pastor can add scripture to the active service.');
+      return json(res, 200, this.addPhoneScripture(body, participant));
     }
     if (path === '/remote/step' && req.method === 'POST') {
       this.phone.authenticate(authorization, { charge: false, permission: 'slideAccess' });

@@ -1,7 +1,9 @@
+import { formatScheduleDate } from '../app/schedule-date.mjs';
 import { createPortal } from 'react-dom';
 import { setInterfaceAccent } from './interface-accent';
-import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { ArrowDown, ArrowRight, ArrowUp, ChevronDown, ChevronLeft, ChevronRight, Eclipse, FolderOpen, Image as LogoIcon, Monitor, Pause, PenLine, Play, Plus, Search, Settings as SettingsIcon, Square, Trash2, Undo2, Video, X } from './icons';
+import { Gift, PanelTopOpen } from 'lucide-react';
+import { createRef, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { ArrowDown, ArrowRight, ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, Eclipse, FolderOpen, Image as LogoIcon, Layers, Monitor, Pause, PenLine, Play, Plus, Search, Settings as SettingsIcon, Square, Trash2, Undo2, Video, X } from './icons';
 import { BibleLibrary } from './Bible';
 import { scriptureReference, type ScriptureVerseReference } from './bible-reference';
 import { MediaGrid } from './MediaGrid';
@@ -9,7 +11,7 @@ import { cueRuns, repeatPosition, songPresentationSlides } from '../app/song-ord
 import { shortcutActions, shortcutBinding, shortcutDefaults, shortcutLabel } from '../shared/shortcuts';
 import { Dialog, IconButton } from './components';
 import { ItemEditor, newItem } from './Editor';
-import { ResurseSearch } from './ResurseSearch';
+import { OnlineSongResults } from './ResurseSearch';
 import { LanguageContext, useText } from './locale';
 import { SettingsDialog, type SettingsPanel } from './Settings';
 import { Stage } from './Stage';
@@ -22,14 +24,16 @@ import { onMac, onWindows } from './platform';
 import { brandIcon, call, newId, type Action, type Bootstrap, type Deck, type Display, type Entry, type Item, type LyricRange, type Media, type PhoneParticipant, type PhoneRemoteStatus, type Presentation, type Profile, type Schedule, type Settings, type Translation } from './types';
 import { useMacGlass } from './useMacGlass';
 import { useRowSwipe } from './useRowSwipe';
+import { LibrarySwitcher } from './LibrarySwitcher';
 
 const fullCueText = onMac || onWindows;
 const tabs = [['songs', 'Songs'], ['bible', onMac ? 'Scripture' : 'Bible'], ['media', 'Media']] as const;
 type Tab = typeof tabs[number][0];
+type ItemTab = Exclude<Tab, 'bible'>;
 type ScheduleAction = 'new' | 'export' | 'import' | 'rename' | 'delete';
 type ScheduleMenuChoice = { kind: 'action'; action: ScheduleAction } | { kind: 'schedule' | 'profile'; id: string };
 type ScriptureBrowse = { item: Item; index: number; entryId?: string; slideId?: string };
-type Modal = { name: 'settings'; panel: SettingsPanel } | { name: 'edit'; item: Item; entryId?: string; scheduleId?: string; existing: boolean; wholeSong?: boolean } | { name: 'resurse' } | { name: 'new' | 'guide' | 'wallpapers' } | { name: 'rename' | 'delete'; schedule: Schedule } | { name: 'delete-library'; item: Item };
+type Modal = { name: 'settings'; panel: SettingsPanel } | { name: 'edit'; item: Item; entryId?: string; scheduleId?: string; existing: boolean; wholeSong?: boolean; importedDraft?: boolean } | { name: 'new' | 'guide' | 'wallpapers' } | { name: 'rename' | 'delete'; schedule: Schedule } | { name: 'delete-library'; item: Item };
 function itemCount(count: number, localized: (text: string) => string) { return count + ' ' + localized(count === 1 ? 'item' : 'items'); }
 function move<T>(values: T[], index: number, delta: number) {
   const next = values.slice();
@@ -105,10 +109,9 @@ function SlideList({ deck, live = false, select, chapter = false, focus, addToSc
 function Desk({ initial }: { initial: Bootstrap }) {
   const [model, setModel] = useState(initial);
   const [schedules, setSchedules] = useState<Schedule[]>([]);
-  const [matches, setMatches] = useState<{ key: string; items: Item[] }>({ key: '', items: [] });
-  const [tab, setTab] = useState<Tab>('songs');
-  const [query, setQuery] = useState('');
-  const [focusRequested, setFocusRequested] = useState(false);
+  const [matches, setMatches] = useState<Partial<Record<ItemTab, { key: string; items: Item[] }>>>({});
+  const [queries, setQueries] = useState({ songs: '', media: '' });
+  const [focusRequested, setFocusRequested] = useState<Tab | null>(null);
   const [scriptureBrowse, setScriptureBrowse] = useState<ScriptureBrowse | null>(null);
   const [recentBibleReferences, setRecentBibleReferences] = useState(initial.recentBibleReferences);
   const [participants, setParticipants] = useState<PhoneParticipant[]>([]);
@@ -124,14 +127,21 @@ function Desk({ initial }: { initial: Bootstrap }) {
   const [scheduleBusy, setScheduleBusy] = useState(false);
   const app = useRef<HTMLDivElement>(null);
   const libraryDock = useRef<HTMLDivElement>(null);
-  const [libraryHost] = useState(() => {
+  const [librarySwitcherHost] = useState(() => document.createElement('div'));
+  const [libraryHosts] = useState(() => Object.fromEntries(tabs.map(([id]) => {
     const host = document.createElement('div');
     host.className = 'library-host';
-    return host;
-  });
-  const [libraryWindow, setLibraryWindow] = useState<Window | null>(null);
+    return [id, host];
+  })) as Record<Tab, HTMLDivElement>);
+  const [libraryWindows, setLibraryWindows] = useState<Partial<Record<Tab, Window>>>({});
+  const libraryModalOpen = onMac && modal !== null && Object.keys(libraryWindows).length > 0;
+  useLayoutEffect(() => {
+    if (!libraryModalOpen) return;
+    void call('setLibraryModalVisible', true).catch(() => {});
+    return () => { void call('setLibraryModalVisible', false).catch(() => {}); };
+  }, [libraryModalOpen]);
   const { swipe, clearSwipe } = useRowSwipe(app);
-  const input = useRef<HTMLInputElement>(null);
+  const inputs = useMemo(() => ({ songs: createRef<HTMLInputElement>(), bible: createRef<HTMLInputElement>(), media: createRef<HTMLInputElement>() }), []);
   const nativeScheduleSheet = useRef(false);
   const initialPreview = useRef(false);
   const pendingSchedule = useRef(false);
@@ -139,7 +149,10 @@ function Desk({ initial }: { initial: Bootstrap }) {
   const schedule = schedules.find(value => value.id === model.settings.scheduleId && value.profileId === profile.id) ?? schedules.find(value => value.profileId === profile.id);
   const { preview, live, mode, startedAt } = model.presentation;
   const currentLiveSlide = live?.slides[live.index];
-  const { backgroundId, backgroundType, presentationRemote, shortcuts, showLibrary, showSchedule } = model.settings;
+  const { backgroundId, backgroundType, presentationRemote, shortcuts, showLibrary, showSchedule, libraryTab, libraryPosition, saveWorkspaceLayout } = model.settings;
+  const dockedTabs = tabs.filter(([id]) => !libraryWindows[id]);
+  const tab = libraryWindows[libraryTab] ? dockedTabs[0]?.[0] : libraryTab;
+  const scriptureMode = tab === 'bible' || !!(scriptureBrowse && libraryWindows.bible);
   const effectivePreview = useMemo(() => preview ? withDefaultBackground(preview, { backgroundId, backgroundType }) : null, [preview, backgroundId, backgroundType]);
   const bindings = useMemo(() => ({ ...shortcutDefaults(onMac), ...model.settings.keyBindings }), [model.settings.keyBindings]);
   const outputActive = model.displays.some(value => value.output || value.stream || value.stage);
@@ -148,6 +161,7 @@ function Desk({ initial }: { initial: Bootstrap }) {
   useMacGlass(app, workspaceGlass, model.reduceTransparency === true);
   const t = useText(model.settings.uiLanguage);
   const scheduleName = schedule?.name ?? t('No schedule open');
+  const scheduleDate = formatScheduleDate(schedule?.startsAt, model.settings.uiLanguage, model.settings.scheduleDateFormat);
   const accent = model.settings.accentColor || model.systemAccent;
   const fail = useCallback((message: string) => { setProblem(message); setNotice(''); }, []);
   const report = (error: unknown) => fail((error as Error).message);
@@ -165,49 +179,81 @@ function Desk({ initial }: { initial: Bootstrap }) {
     const settings = await call<Settings>('setSettings', value);
     setModel(previous => ({ ...previous, settings }));
   }, []);
-  const focusLibrarySearch = useCallback(() => {
-    if (showLibrary) setFocusRequested(true);
-    else void patch({ showLibrary: true }).then(() => setFocusRequested(true)).catch(error => fail(error.message));
-  }, [showLibrary, patch, fail]);
-  useLayoutEffect(() => {
-    if (!focusRequested || !showLibrary) return;
-    input.current?.focus();
-    setFocusRequested(false);
-  }, [focusRequested, showLibrary, tab]);
-  useLayoutEffect(() => {
-    if (libraryWindow && !libraryWindow.closed) libraryWindow.document.body.append(libraryHost);
-    else libraryDock.current?.append(libraryHost);
-  }, [libraryHost, libraryWindow]);
+  const focusLibrarySearch = useCallback((panel: Tab = tab ?? libraryTab) => {
+    const popup = libraryWindows[panel];
+    if (popup) {
+      popup.focus();
+      setFocusRequested(panel);
+      return;
+    }
+    if (showLibrary && panel === libraryTab) setFocusRequested(panel);
+    else void patch({ showLibrary: true, libraryTab: panel }).then(() => setFocusRequested(panel)).catch(error => fail(error.message));
+  }, [tab, libraryTab, libraryWindows, showLibrary, patch, fail]);
 
+  const syncLibraryTitle = useEffectEvent((popup: Window, label: string) => {
+    const title = 'Ilumin8 · ' + t(label);
+    if (popup.document.title !== title) popup.document.title = title;
+  });
   useLayoutEffect(() => {
-    if (!libraryWindow || libraryWindow.closed) return;
-    const root = libraryWindow.document.documentElement;
-    root.dataset.appearance = appearance;
-    if (onWindows) root.dataset.platform = 'windows';
-    root.lang = model.settings.uiLanguage;
-    setInterfaceAccent(root, accent);
-  }, [libraryWindow, appearance, model.settings.uiLanguage, accent]);
+    const switcherHadFocus = librarySwitcherHost.contains(document.activeElement);
+    for (const [panel, label] of tabs) {
+      const popup = libraryWindows[panel];
+      const host = libraryHosts[panel];
+      const floating = popup && !popup.closed;
+      if (floating) {
+        if (host.parentElement !== popup.document.body) popup.document.body.append(host);
+        const root = popup.document.documentElement;
+        root.dataset.appearance = appearance;
+        if (onWindows) root.dataset.platform = 'windows';
+        root.lang = model.settings.uiLanguage;
+        syncLibraryTitle(popup, label);
+        setInterfaceAccent(root, accent);
+      } else if (showLibrary && panel === tab) {
+        if (host.parentElement !== libraryDock.current) libraryDock.current?.append(host);
+      } else host.remove();
+    }
+    const switcherSlot = tab && showLibrary && libraryHosts[tab].querySelector('[data-library-switcher]');
+    if (switcherSlot && librarySwitcherHost.parentElement !== switcherSlot) {
+      switcherSlot.append(librarySwitcherHost);
+      if (switcherHadFocus) librarySwitcherHost.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus();
+    }
+    if (focusRequested && (libraryWindows[focusRequested] || (showLibrary && focusRequested === tab))) {
+      inputs[focusRequested].current?.focus();
+      setFocusRequested(null);
+    }
+  }, [libraryHosts, librarySwitcherHost, libraryWindows, appearance, model.settings.uiLanguage, accent, focusRequested, showLibrary, tab, inputs]);
 
-  function toggleLibraryWindow() {
-    if (libraryWindow && !libraryWindow.closed) { libraryWindow.close(); return; }
-    const popup = window.open('about:blank', 'ilumin8-content-library', 'popup');
+  const removeLibraryWindow = useCallback((panel: Tab, popup?: Window) => {
+    libraryDock.current?.append(libraryHosts[panel]);
+    setLibraryWindows(previous => {
+      if (!previous[panel] || (popup && previous[panel] !== popup)) return previous;
+      const next = { ...previous };
+      delete next[panel];
+      return next;
+    });
+  }, [libraryHosts]);
+
+  function toggleLibraryWindow(panel: Tab) {
+    const open = libraryWindows[panel];
+    if (open && !open.closed) { open.close(); return; }
+    const popup = window.open('about:blank', 'ilumin8-library-' + panel, 'popup');
     if (!popup) { fail(t('Could not open the Library window.')); return; }
-    popup.document.title = 'Ilumin8 · ' + t('Content library');
+    popup.document.title = 'Ilumin8 · ' + t(tabs.find(([id]) => id === panel)![1]);
     popup.document.body.className = 'library-popup';
     for (const stylesheet of document.querySelectorAll('link[rel="stylesheet"], style')) {
       const copy = stylesheet.cloneNode(true) as HTMLElement;
       if (stylesheet instanceof HTMLLinkElement) copy.setAttribute('href', stylesheet.href);
       popup.document.head.append(copy);
     }
-    popup.addEventListener('pagehide', () => {
-      libraryDock.current?.append(libraryHost);
-      setLibraryWindow(null);
-    }, { once: true });
-    setLibraryWindow(popup);
+    popup.addEventListener('pagehide', () => removeLibraryWindow(panel, popup), { once: true });
+    setLibraryWindows(previous => ({ ...previous, [panel]: popup }));
+    if (onMac) void call<boolean>('libraryToolbar', panel).then(native => {
+      if (native && !popup.closed) popup.document.body.dataset.nativeToolbar = '';
+    }).catch(() => {});
   }
 
   const startDialog = useCallback((next: Modal, input = '') => {
-    if (next.name === 'edit' || next.name === 'resurse') window.focus();
+    if (next.name === 'edit') window.focus();
     if ((onMac || onWindows) && next.name === 'settings') {
       void call<boolean>('openPreferences', next.panel).then(opened => {
         if (opened) setModal(current => current?.name === 'guide' ? null : current);
@@ -219,13 +265,16 @@ function Desk({ initial }: { initial: Bootstrap }) {
     setModal(next);
     setProblem('');
   }, [fail]);
+  const openLibraryEditor = useCallback((panel: 'songs' | 'media') => {
+    startDialog({ name: 'edit', item: newItem(panel === 'songs' ? 'song' : 'custom', profile.language), existing: false });
+  }, [profile.language, startDialog]);
   const command = useCallback(async (action: Action, payload?: unknown) => {
     const value = await call<Presentation>('presentation', { action, payload });
     applyPresentation(value);
   }, [applyPresentation]);
   const runCommand = (action: Action, payload?: unknown) => { void command(action, payload).catch(report); };
   function previewItem(item: Item, entryId?: string) {
-    if (entryId && item.kind === 'scripture') setScriptureBrowse(null);
+    if (item.kind !== 'scripture' || entryId) setScriptureBrowse(null);
     runCommand('preview', prepare(item, profile, model.translations, entryId));
   }
   const rememberBibleReference = useCallback((reference: ScriptureVerseReference) => {
@@ -264,11 +313,11 @@ function Desk({ initial }: { initial: Bootstrap }) {
     void call<PhoneRemoteStatus>('phoneSetAccess', { id, access }).then(value => setParticipants(value.participants ?? [])).catch(report);
   }
 
+  const saveLayoutFromToolbar = useEffectEvent(() => saveLayout());
   const openNewSchedule = useEffectEvent(() => { void editScheduleName(); });
   const handleMenu = useEffectEvent((type: string) => {
     if (type === 'search-scripture') {
-      setTab('bible');
-      focusLibrarySearch();
+      focusLibrarySearch('bible');
     } else if (type === 'toggle-output') void toggleDisplays().catch(report);
     else if (type === 'take-preview' && preview) runCommand('take-preview');
     else if (type === 'return-preview' && !preview && live) runCommand('return-preview');
@@ -276,6 +325,16 @@ function Desk({ initial }: { initial: Bootstrap }) {
     else if (type === 'previous-cue' && live) runCommand('previous');
     else if (type === 'clear-output') runCommand('clear');
   });
+  const openInboxSong = useEffectEvent(async () => {
+    if (modal) return;
+    const item = await call<Item | null>('takeInboxSong');
+    if (item) {
+      setSelectedLibrary(item.id);
+      previewItem(item);
+      inform(item.title);
+    }
+  });
+  useEffect(() => { if (!modal) void openInboxSong().catch(report); }, [modal]);
   useEffect(() => window.ilumin8?.on(event => {
     switch (event.type) {
       case 'presentation': applyPresentation(event.data); break;
@@ -283,7 +342,11 @@ function Desk({ initial }: { initial: Bootstrap }) {
       case 'appearance': setModel(previous => ({ ...previous, darkAppearance: event.dark })); break;
       case 'configuration': setModel(previous => ({ ...previous, settings: event.settings })); break;
       case 'displays': void call<Display[]>('displays').then(displaysChanged).catch(error => fail(error.message)); break;
-      case 'library-docked': setLibraryWindow(null); break;
+      case 'library-docked': removeLibraryWindow(event.tab); break;
+      case 'new-library-song': if (!modal) openLibraryEditor('songs'); break;
+      case 'new-library-item': if (!modal) openLibraryEditor('media'); break;
+      case 'open-inbox-song': void openInboxSong().catch(report); break;
+      case 'save-workspace-layout': saveLayoutFromToolbar(); break;
       case 'library': updateLibrary(current => current + 1); break;
       case 'schedules': updateSchedules(current => current + 1); break;
       case 'profiles': case 'translations': void refresh().catch(error => fail(error.message)); break;
@@ -299,8 +362,10 @@ function Desk({ initial }: { initial: Bootstrap }) {
       case 'search-scripture': case 'toggle-output': case 'take-preview': case 'return-preview':
       case 'next-cue': case 'previous-cue': case 'clear-output': if (!modal) handleMenu(event.type); break;
       case 'new-schedule': if (!modal) openNewSchedule(); break;
+      case 'import-songs': if (!modal) void importSongs().catch(report); break;
+      case 'import-media': if (!modal) void importMedia().catch(report); break;
     }
-  }), [applyPresentation, displaysChanged, fail, refresh, startDialog, modal, updateParticipants]);
+  }), [applyPresentation, displaysChanged, fail, refresh, startDialog, modal, updateParticipants, removeLibraryWindow, openLibraryEditor]);
 
   useEffect(() => {
     let current = true;
@@ -316,19 +381,22 @@ function Desk({ initial }: { initial: Bootstrap }) {
     if (entry) void command('preview', prepare(entry.item, profile, model.translations, entry.id)).catch(error => fail(error.message));
   }, [schedule, preview, profile, model.translations, command, fail]);
 
-  const libraryKind = tab === 'songs' ? 'song' : 'media';
-  const libraryKey = JSON.stringify([tab, query, libraryRevision]);
-  const items = matches.key === libraryKey ? matches.items : [];
   useEffect(() => {
-    if (tab === 'bible') return;
+    if (!showLibrary) return;
     let current = true;
     const timer = setTimeout(() => {
-      void call<Item[]>('items', { query, kind: libraryKind })
-        .then(value => { if (current) setMatches({ key: libraryKey, items: value }); })
-        .catch(error => { if (current) fail(error.message); });
+      for (const panel of ['songs', 'media'] as const) {
+        if (panel !== tab && !libraryWindows[panel]) continue;
+        const query = queries[panel];
+        const key = JSON.stringify([query, libraryRevision]);
+        const kind = panel === 'songs' ? 'song' : 'media';
+        void call<Item[]>('items', { query, kind }).then(items => {
+          if (current) setMatches(previous => ({ ...previous, [panel]: { key, items } }));
+        }).catch(error => { if (current) fail(error.message); });
+      }
     }, 100);
     return () => { current = false; clearTimeout(timer); };
-  }, [tab, query, libraryKind, libraryKey, fail]);
+  }, [showLibrary, tab, libraryWindows, queries, libraryRevision, fail]);
 
   useEffect(() => {
     function handleKey(event: KeyboardEvent) {
@@ -480,7 +548,7 @@ function Desk({ initial }: { initial: Bootstrap }) {
     try {
       const choice = await call<ScheduleMenuChoice | null>('scheduleMenu', {
         x: left, y: bottom,
-        labels: ['New schedule', 'Rename schedule', 'Export schedule', 'Open exported schedule', 'Delete schedule', 'Service profiles'].map(t)
+        labels: ['New', 'Rename', 'Export', 'Import', 'Delete', 'Service profiles', 'Schedule', 'Actions'].map(t)
       });
       if (!choice) return;
       if (choice.kind === 'action') {
@@ -497,8 +565,9 @@ function Desk({ initial }: { initial: Bootstrap }) {
     } catch (error) { report(error); }
   }
   async function importSongs() {
-    const values = await call<Item[]>('importSong', profile.language);
-    if (values.length) inform(values.length + ' ' + t('songs imported'));
+    const { draft, songs } = await call<{ draft?: Item; songs: Item[] }>('importSong', profile.language);
+    if (draft) startDialog({ name: 'edit', item: draft, existing: false, wholeSong: true, importedDraft: true });
+    else if (songs.length) inform(songs.length + ' ' + t('songs imported'));
   }
   async function importMedia() {
     const media = await call<Media | null>('pickMedia');
@@ -515,24 +584,25 @@ function Desk({ initial }: { initial: Bootstrap }) {
     : kind === 'scripture' ? model.settings.scriptureTextEffects : undefined;
   useEffect(() => { setPlayingPreview(false); }, [previewSlide?.id, previewSlide?.mediaId, previewIndex]);
   const liveIndex = live?.index ?? 0;
-  const browsed = tab === 'bible' && (!live?.entryId || scriptureBrowse?.entryId === live.entryId) ? scriptureBrowse : null;
+  const browsed = scriptureMode && (!live?.entryId || scriptureBrowse?.entryId === live.entryId) ? scriptureBrowse : null;
   const chapterDeck = browsed ? prepare(browsed.item, profile, model.translations) : null;
   if (chapterDeck) chapterDeck.index = live?.kind === 'scripture' && mode === 'slide'
     ? chapterDeck.slides.findIndex(slide => slide.id === currentLiveSlide?.id) : -1;
   const scriptureFocus = browsed && browsed.index >= 0 && browsed.slideId === currentLiveSlide?.id ? browsed : undefined;
   const close = () => setModal(null);
   const songSectionColor = model.settings.songSectionHighlight ? model.settings.songSectionColor : undefined;
-  const toggle = (modeName: 'black' | 'logo') => runCommand(mode === modeName ? 'resume' : modeName);
+  const toggle = (modeName: 'black' | 'logo' | 'payment') => runCommand(mode === modeName ? 'resume' : modeName);
 
   const previewMonitor = <div className="canvas-wrap">
-    <Stage slide={previewSlide} textEffects={textEffects(preview?.kind)} playing={playingPreview} placeholder={<div className="canvas-empty"><strong>{t('Nothing in Preview')}</strong><span>{t('Choose an item from the schedule or library.')}</span></div>} />
+    <Stage slide={previewSlide} textEffects={textEffects(preview?.kind)} playing={playingPreview} scriptureChurchName={preview?.kind === 'scripture' ? model.settings.scriptureChurchName : undefined} placeholder={<div className="canvas-empty"><strong>{t('Nothing in Preview')}</strong><span>{t('Choose an item from the schedule or library.')}</span></div>} />
     {previewSlide?.mediaType === 'video' && <IconButton className="preview-play" label={t(playingPreview ? 'Pause video preview' : 'Play video preview')} onClick={() => setPlayingPreview(value => !value)}>
       {playingPreview ? <Pause size={17} /> : <Play size={17} />}
     </IconButton>}
   </div>;
   const liveTitle = chapterDeck?.title ?? live?.title;
   const audienceMonitor = <div className="canvas-wrap" data-mode={mode}>
-    <Stage slide={live?.slides[liveIndex]} textEffects={textEffects(live?.kind)} playing mode={mode} startedAt={startedAt} logoId={model.settings.logoId}
+    <Stage slide={live?.slides[liveIndex]} textEffects={textEffects(live?.kind)} playing mode={mode} startedAt={startedAt} logoId={model.settings.logoId} branding={model.settings}
+      scriptureChurchName={live?.kind === 'scripture' ? model.settings.scriptureChurchName : undefined}
       placeholder={<div className="canvas-empty"><strong>{t('No slides live')}</strong><span>{t('Send a slide from Preview to begin.')}</span></div>} />
   </div>;
 
@@ -546,7 +616,7 @@ function Desk({ initial }: { initial: Bootstrap }) {
   const liveActions = <div className="live-controls">
     <div className="step-buttons" role="group" aria-label={t('Slides')} data-mac-glass-group={onMac ? '' : undefined}>
       <IconButton label={t('Previous')} disabled={!live || (liveIndex === 0 && !activeLines?.start)} onClick={() => runCommand(activeLines ? 'previous-part' : 'previous')}><ChevronLeft size={20} /></IconButton>
-      <IconButton label={t('Next')} disabled={!live || (liveIndex >= live.slides.length - 1 && !hasMoreLines)} onClick={() => runCommand(activeLines ? 'next-part' : 'next')}><ChevronRight size={20} /></IconButton>
+      <IconButton label={t('Next')} disabled={!live || (liveIndex >= live.slides.length - 1 && !hasMoreLines && !(outputActive && mode === 'slide' && live.kind === 'song' && model.settings.stopDisplaysAtSongEnd))} onClick={() => runCommand(activeLines ? 'next-part' : 'next')}><ChevronRight size={20} /></IconButton>
     </div>
     <div className="visibility-buttons" role="group" aria-label={t('Audience output')} data-mac-glass-group={onMac ? '' : undefined}>
       {!preview && live && <IconButton className="button" label={t('Return Live to Preview')} onClick={() => runCommand('return-preview')}><Undo2 size={17} /></IconButton>}
@@ -556,30 +626,68 @@ function Desk({ initial }: { initial: Bootstrap }) {
     </div>
   </div>;
 
-  return <LanguageContext.Provider value={model.settings.uiLanguage}><div ref={app} className={'app' + (onMac ? ' mac-operator' : '') + (model.nativeGlass ? ' native-glass' : '') + (workspaceGlass ? ' workspace-glass' : '')}>
-    {!model.nativeGlass && <header className="app-header">
-      <div className="brand">
-        <img src={appearance === 'dark' ? './ilumin8-dark.png' : brandIcon} alt="" /><strong>Ilumin8</strong>
-        {mode === 'slide' && live?.kind === 'song' && <span className="song-live-indicator" role="img" aria-label={t('Song live')} />}
-      </div>
-      <div className="header-tools">
-        <IconButton label={t('Wallpapers')} aria-haspopup="dialog" onClick={() => startDialog({ name: 'wallpapers' })}><LogoIcon size={21} /></IconButton>
-        <IconButton className={'output-button' + (outputActive ? ' connected' : '')} label={t('Audience output')} onClick={() => startDialog({ name: 'settings', panel: 'displays' })}><Monitor size={22} /></IconButton>
-        <IconButton label={t(outputActive ? 'Disable live displays' : 'Enable live displays')} aria-pressed={outputActive}
-          className={outputActive ? 'output-enabled' : ''} onClick={() => void toggleDisplays().catch(report)}><Video size={17} /></IconButton>
-        <IconButton label={t('Settings')} className="header-settings" onClick={() => startDialog({ name: 'settings', panel: 'appearance' })}><SettingsIcon size={22} /></IconButton>
-      </div>
-    </header>}
+  function saveLayout() {
+    if (!saveWorkspaceLayout) return;
+    void call('saveWorkspaceLayout').then(() => inform(t('Workspace layout saved.'))).catch(report);
+  }
 
-    <main className={'workspace' + (tab === 'bible' ? ' scripture-workspace' : '')}>
-      <aside className="sidebar" hidden={(!showLibrary || !!libraryWindow) && !showSchedule} aria-label={t('Service schedule') + ' / ' + t('Content library')}>
-        <section id="service-schedule" className="schedule panel" data-glass-panel="schedule" hidden={!showSchedule}>
+  function renderLibrary(panel: Tab) {
+    const floating = Boolean(libraryWindows[panel]);
+    const query = panel === 'bible' ? '' : queries[panel];
+    const result = panel === 'bible' ? undefined : matches[panel];
+    const loaded = result?.key === JSON.stringify([query, libraryRevision]);
+    const items = loaded ? result.items : [];
+    const setQuery = (value: string) => setQueries(previous => ({ ...previous, [panel]: value }));
+    return <section id={floating ? 'content-library-' + panel : tab === panel ? 'content-library' : undefined} className="library panel" data-glass-panel="library">
+      <div className="sidebar-heading"><h2>{floating ? t(tabs.find(([id]) => id === panel)![1]) : t('Content library')}</h2><div className="heading-actions">
+        <IconButton label={t(floating ? 'Dock Library' : 'Pop out Library')} onClick={() => toggleLibraryWindow(panel)}>
+          {floating ? <X size={17} /> : <PanelTopOpen size={18} />}
+        </IconButton>
+        {panel !== 'bible' && <IconButton label={t(panel === 'songs' ? 'New song' : 'New item')}
+          onClick={() => openLibraryEditor(panel)}><Plus size={22} /></IconButton>}
+      </div></div>
+      {!floating && <div data-library-switcher />}
+      {panel === 'bible' ? <BibleLibrary key={profile.id + ':' + profile.translation + ':' + profile.secondary} translations={model.translations} profile={profile} picker={model.settings.scripturePicker} input={inputs.bible} error={fail}
+        recent={recentBibleReferences} onRecent={rememberBibleReference} onBrowse={browseScripture} onTake={takeScripture}
+        onSchedule={item => add(item, false)} scheduleBusy={scheduleBusy} /> : <>
+        <label className="search-box"><Search size={16} /><input ref={inputs[panel]} aria-label={t(panel === 'songs' ? 'Search songs' : 'Search media')} placeholder={t(panel === 'songs' ? 'Search songs' : 'Search media')} maxLength={300} value={query}
+          onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && items[0]) { setSelectedLibrary(items[0].id); previewItem(items[0]); } }} />
+          {query ? <IconButton label={t('Clear search')} onClick={() => { setQuery(''); inputs[panel].current?.focus(); }}><X size={14} /></IconButton> : shortcuts && <kbd>{onMac ? '⌘ K' : 'Ctrl K'}</kbd>}
+        </label>
+        {panel === 'media' ? <MediaGrid items={items} selected={selectedLibrary} busy={scheduleBusy} loading={!loaded}
+          onSelect={item => { setSelectedLibrary(item.id); previewItem(item); }}
+          onAdd={add} onEdit={item => startDialog({ name: 'edit', item, existing: true })}
+          onRemove={item => startDialog({ name: 'delete-library', item })} /> : <div className="library-scroll">
+          {items.map(item => {
+            const row = 'library:' + item.id;
+            const action = swipe?.row === row ? (swipe.direction === 'left' ? 'delete' : 'add') : undefined;
+            return <div key={item.id} data-swipe-row={row} data-swipe-action={action} className={'library-row' + (selectedLibrary === item.id ? ' selected-row' : '')}>
+            <button type="button" title={item.title} aria-label={item.title} aria-current={selectedLibrary === item.id ? 'true' : undefined}
+              className="row-main" onClick={() => { clearSwipe(); setSelectedLibrary(item.id); previewItem(item); }}>
+              <span className="row-copy"><strong>{item.title}</strong>{item.author && <span>{item.author}</span>}</span>
+            </button>
+            {action ? <IconButton className="swipe-action" label={t(action === 'delete' ? 'Delete {title}' : 'Add {title} to schedule').replace('{title}', () => item.title)} disabled={action === 'add' && scheduleBusy}
+              onClick={() => { clearSwipe(); if (action === 'delete') startDialog({ name: 'delete-library', item }); else add(item); }}>{action === 'delete' ? <Trash2 size={20} /> : <Plus size={20} />}</IconButton>
+              : <div className="row-actions">
+              <IconButton label={t('Edit item') + ' · ' + item.title} onClick={() => startDialog({ name: 'edit', item, existing: true })}><PenLine size={18} /></IconButton>
+              <IconButton label={t('Add to schedule') + ' · ' + item.title} disabled={scheduleBusy} onClick={() => add(item)}><Plus size={20} /></IconButton>
+            </div>}
+          </div>; })}
+          {!items.length && <div className="empty-line">{t(loaded ? 'No matching items.' : 'Searching…')}</div>}
+          {model.settings.resurseCrestine && <OnlineSongResults query={query}
+            open={item => startDialog({ name: 'edit', item, existing: false, wholeSong: true, importedDraft: true })} />}
+        </div>}
+      </>}
+    </section>;
+  }
+
+  const schedulePane = <section key="schedule" id="service-schedule" className="schedule panel" data-glass-panel="schedule" hidden={!showSchedule}>
           <div className="sidebar-heading schedule-heading">
-            <h2>{t('Service schedule')}</h2>
+            <h2>{t(onMac ? 'Schedule' : 'Service schedule')}</h2>
             <button className="button schedule-dropdown" type="button" aria-haspopup="menu"
               aria-label={t('Service schedule') + ' · ' + scheduleName} title={scheduleName} disabled={scheduleBusy}
               onClick={event => void showScheduleMenu(event.currentTarget)}>
-              <span>{scheduleName}</span><ChevronDown size={15} />
+              <span className="schedule-name"><span>{scheduleName}</span>{scheduleDate && <small>{scheduleDate}</small>}</span><ChevronDown size={15} />
             </button>
           </div>
           {schedule && <p className="schedule-count muted">{itemCount(schedule.entries.length, t)}</p>}
@@ -629,73 +737,67 @@ function Desk({ initial }: { initial: Bootstrap }) {
             })}
             {!schedule?.entries.length && <div className="empty-line">{t('No items scheduled.')}</div>}
           </div>
-        </section>
+        </section>;
+  const libraryPane = <div key="library" className="library-dock" ref={libraryDock} hidden={!showLibrary || !tab} />;
 
-        <div className="library-dock" ref={libraryDock} hidden={!showLibrary || !!libraryWindow} />
-        {createPortal(<section id="content-library" className="library panel" data-glass-panel="library">
-          <div className="sidebar-heading"><h2>{t('Content library')}</h2><div className="heading-actions">
-            <IconButton label={t(libraryWindow ? 'Dock Library' : 'Pop out Library')} onClick={toggleLibraryWindow}>
-              {libraryWindow ? <ChevronLeft size={17} /> : <ArrowUp size={17} />}
-            </IconButton>
-            {tab === 'songs' && model.settings.resurseCrestine &&
-              <IconButton label={t('Search Resurse Creștine')} onClick={() => startDialog({ name: 'resurse' })}><Search size={19} /></IconButton>}
-            {tab !== 'bible' && <>
-              <IconButton label={t(tab === 'songs' ? 'New song' : 'New item')} onClick={() => startDialog({ name: 'edit', item: newItem(tab === 'songs' ? 'song' : 'custom', profile.language), existing: false })}><Plus size={22} /></IconButton>
-              <IconButton label={t(tab === 'songs' ? 'Import songs' : 'Import media')} onClick={() => void (tab === 'songs' ? importSongs() : importMedia()).catch(report)}><FolderOpen size={22} /></IconButton>
-            </>}
-          </div></div>
-          <div className="tabs" aria-label={t('Content library')}>
-            {tabs.map(([id, label]) => <button key={id} aria-pressed={tab === id} onClick={() => { if (tab !== id) { setTab(id); setQuery(''); } }}>{t(label)}</button>)}
-          </div>
-          {tab === 'bible' ? <BibleLibrary key={profile.id + ':' + profile.translation + ':' + profile.secondary} translations={model.translations} profile={profile} picker={model.settings.scripturePicker} input={input} error={fail}
-            recent={recentBibleReferences} onRecent={rememberBibleReference} onBrowse={browseScripture} onTake={takeScripture}
-            onSchedule={item => add(item, false)} scheduleBusy={scheduleBusy} /> : <>
-            <label className="search-box"><Search size={16} /><input ref={input} aria-label={t(tab === 'songs' ? 'Search songs' : 'Search media')} placeholder={t(tab === 'songs' ? 'Search songs' : 'Search media')} maxLength={300} value={query}
-              onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && items[0]) { setSelectedLibrary(items[0].id); previewItem(items[0]); } }} />
-              {query ? <IconButton label={t('Clear search')} onClick={() => { setQuery(''); input.current?.focus(); }}><X size={14} /></IconButton> : shortcuts && <kbd>{onMac ? '⌘ K' : 'Ctrl K'}</kbd>}
-            </label>
-            {tab === 'media' ? <MediaGrid items={items} selected={selectedLibrary} busy={scheduleBusy} loading={matches.key !== libraryKey}
-              onSelect={item => { setSelectedLibrary(item.id); previewItem(item); }}
-              onAdd={add} onEdit={item => startDialog({ name: 'edit', item, existing: true })}
-              onRemove={item => startDialog({ name: 'delete-library', item })} /> : <div className="library-scroll">
-              {items.map(item => {
-                const row = 'library:' + item.id;
-                const action = swipe?.row === row ? (swipe.direction === 'left' ? 'delete' : 'add') : undefined;
-                return <div key={item.id} data-swipe-row={row} data-swipe-action={action} className={'library-row' + (selectedLibrary === item.id ? ' selected-row' : '')}>
-                <button type="button" title={item.title} aria-label={item.title} className="row-main" onClick={() => { clearSwipe(); setSelectedLibrary(item.id); previewItem(item); }}>
-                  <span className="row-copy"><strong>{item.title}</strong>{item.author && <span>{item.author}</span>}</span>
-                </button>
-                {action ? <IconButton className="swipe-action" label={t(action === 'delete' ? 'Delete {title}' : 'Add {title} to schedule').replace('{title}', () => item.title)} disabled={action === 'add' && scheduleBusy}
-                  onClick={() => { clearSwipe(); if (action === 'delete') startDialog({ name: 'delete-library', item }); else add(item); }}>{action === 'delete' ? <Trash2 size={20} /> : <Plus size={20} />}</IconButton>
-                  : <div className="row-actions">
-                  <IconButton label={t('Edit item') + ' · ' + item.title} onClick={() => startDialog({ name: 'edit', item, existing: true })}><PenLine size={18} /></IconButton>
-                  <IconButton label={t('Add to schedule') + ' · ' + item.title} disabled={scheduleBusy} onClick={() => add(item)}><Plus size={20} /></IconButton>
-                </div>}
-              </div>; })}
-              {!items.length && <div className="empty-line">{t(matches.key === libraryKey ? 'No matching items.' : 'Searching…')}</div>}
-            </div>}
-          </>}
-        </section>, libraryHost)}
+  return <LanguageContext.Provider value={model.settings.uiLanguage}><div ref={app} className={'app' + (onMac ? ' mac-operator' : '') + (model.nativeGlass ? ' native-glass' : '') + (workspaceGlass ? ' workspace-glass' : '')}>
+    {!model.nativeGlass && <header className="app-header">
+      <div className="brand">
+        <img src={appearance === 'dark' ? './ilumin8-dark.png' : brandIcon} alt="" /><strong>Ilumin8</strong>
+        {mode === 'slide' && live?.kind === 'song' && <span className="song-live-indicator" role="img" aria-label={t('Song live')} />}
+      </div>
+      <div className="workspace-toolbar" role="group" aria-label={t('Workspace layout')}>
+        <IconButton label={t('Library')} aria-controls="content-library" aria-pressed={showLibrary}
+          onClick={() => void patch({ showLibrary: !showLibrary }).catch(report)}><FolderOpen size={18} /></IconButton>
+        <IconButton label={t('Schedule')} aria-controls="service-schedule" aria-pressed={showSchedule}
+          onClick={() => void patch({ showSchedule: !showSchedule }).catch(report)}><Layers size={18} /></IconButton>
+      </div>
+      <div className="header-tools">
+        {saveWorkspaceLayout && <IconButton label={t('Save workspace layout')} className="button primary" onClick={saveLayout}><Check size={18} /></IconButton>}
+        <IconButton label={t('Payment slide')} disabled={!model.settings.paymentImageId} aria-pressed={mode === 'payment'}
+          onClick={() => toggle('payment')}><Gift size={19} /></IconButton>
+        <IconButton label={t('Wallpapers')} aria-haspopup="dialog" onClick={() => startDialog({ name: 'wallpapers' })}><LogoIcon size={21} /></IconButton>
+        <IconButton className={'output-button' + (outputActive ? ' connected' : '')} label={t('Audience output')} onClick={() => startDialog({ name: 'settings', panel: 'displays' })}><Monitor size={22} /></IconButton>
+        <IconButton label={t(outputActive ? 'Disable live displays' : 'Enable live displays')} aria-pressed={outputActive}
+          className={outputActive ? 'output-enabled' : ''} onClick={() => void toggleDisplays().catch(report)}><Video size={17} /></IconButton>
+        <IconButton label={t('Settings')} className="header-settings" onClick={() => startDialog({ name: 'settings', panel: 'appearance' })}><SettingsIcon size={22} /></IconButton>
+      </div>
+    </header>}
+
+    <main className={'workspace' + (scriptureMode ? ' scripture-workspace' : '')}>
+      <aside className={'sidebar' + (libraryPosition === 'above' ? ' library-first' : '')} hidden={(!showLibrary || !tab) && !showSchedule} aria-label={t('Service schedule') + ' / ' + t('Content library')}>
+        {libraryPosition === 'above' ? [libraryPane, schedulePane] : [schedulePane, libraryPane]}
+        {tabs.map(([panel]) => createPortal(renderLibrary(panel), libraryHosts[panel], panel))}
+        {tab && createPortal(<LibrarySwitcher current={tab} label={t('Content library')}
+          options={dockedTabs.map(([id, name]) => [id, t(name)] as const)}
+          select={id => void patch({ libraryTab: id }).catch(report)} />, librarySwitcherHost)}
       </aside>
 
       <div className="presentation-workspace">
-        {tab !== 'bible' && <section className="presentation-panel preview-panel panel" aria-label={t('Preview')} data-glass-panel="preview">
-          <div className="deck-heading"><div><h3 title={preview?.title}>{preview?.title ?? t('No cue queued')}</h3></div>
+        {!scriptureMode && <section className="presentation-panel preview-panel panel" aria-label={t('Preview')} data-glass-panel="preview">
+          <header className="deck-heading">
+            <div className="deck-title">
+              {onMac && preview?.title && <p className="deck-label">{t('Preview')}</p>}
+              <h3 title={preview?.title}>{preview?.title ?? t(onMac ? 'Preview' : 'No cue queued')}</h3>
+            </div>
             {preview && <div className="preview-actions">
               <span className="slide-count">{previewRow + 1} / {previewRuns.length}</span>
               {takeAction}
             </div>}
-          </div>
+          </header>
           <SlideList deck={preview} songSectionColor={songSectionColor} select={index => { if (preview) runCommand('preview', { ...preview, index }); }} />
           {previewMonitor}
         </section>}
 
         <section className="presentation-panel live-panel panel" aria-label={t('Live')} data-glass-panel="live">
           <header className="deck-heading">
-            <div><h3 title={liveTitle}>{liveTitle ?? t('Audience output')}</h3></div>
+            <div className="deck-title">
+              {onMac && liveTitle && <p className="deck-label">{t('Live')}</p>}
+              <h3 title={liveTitle}>{liveTitle ?? t(onMac ? 'Live' : 'Audience output')}</h3>
+            </div>
             {liveActions}
           </header>
-          {tab === 'bible' && preview && <section className="scripture-preview" aria-label={t('Preview')}>
+          {scriptureMode && preview && <section className="scripture-preview" aria-label={t('Preview')}>
             <span className="muted">{t('Preview')}</span>
             <strong title={preview.title}>{preview.title}</strong>
             {takeAction}
@@ -723,15 +825,16 @@ function Desk({ initial }: { initial: Bootstrap }) {
 
     {modal?.name === 'settings' && <SettingsDialog key={modal.panel} model={model} start={modal.panel} close={close} patch={patch} refresh={refresh} displaysChanged={displaysChanged} />}
     {modal?.name === 'guide' && <OperatorGuide close={close} openSettings={panel => startDialog({ name: 'settings', panel })} />}
-    {modal?.name === 'wallpapers' && <Dialog title={t('Wallpapers')} close={close}>
+    {modal?.name === 'wallpapers' && <Dialog title={t('Wallpapers')} close={close} className="wallpaper-picker">
       <div className="dialog-body"><WallpaperSettings selected={backgroundId} backgroundType={backgroundType} patch={patch} /></div>
     </Dialog>}
-    {modal?.name === 'resurse' && <ResurseSearch initialQuery={query} close={close}
-      open={item => setModal(current => current?.name === 'resurse' ? { name: 'edit', item, existing: false, wholeSong: true } : current)} />}
-    {modal?.name === 'edit' && <ItemEditor initial={modal.item} startWholeSong={modal.wholeSong} close={close} canDelete={modal.existing} inSchedule={!!modal.entryId}
+    {modal?.name === 'edit' && <ItemEditor initial={modal.item} startWholeSong={modal.wholeSong} importedDraft={modal.importedDraft}
+      quickSong={!modal.item.title && modal.item.kind === 'song' && !modal.importedDraft}
+      canAddToSchedule={Boolean(schedule)} close={close} canDelete={modal.existing} inSchedule={!!modal.entryId}
       remove={async id => { await call('deleteItem', id); close(); inform(t('Item removed from library.')); }}
-      save={async (item, copyToLibrary) => {
-        const saved = await call<Item>('saveEditor', { item, scheduleId: modal.scheduleId, entryId: modal.entryId, copyToLibrary });
+      save={async (item, copyToLibrary, addToSchedule) => {
+        const saved = await call<Item>('saveEditor', { item, scheduleId: modal.scheduleId, entryId: modal.entryId,
+          copyToLibrary, addToScheduleId: addToSchedule ? schedule?.id : undefined });
         const isPreviewed = (modal.entryId && preview?.entryId === modal.entryId) || (!preview?.entryId && selectedLibrary === saved.id);
         if (isPreviewed) await command('preview', prepare(saved, profile, model.translations, modal.entryId));
         close(); inform(t('Item saved.') + ' · ' + saved.title);

@@ -4,7 +4,8 @@
   "description": "TypeScript and Node.js client for the Ilumin8 desktop integration API",
   "type": "module",
   "engines": {"node": ">=22"},
+  "bin": {"ilumin8-control": "control.mjs"},
   "exports": {".": {"types": "./dist/sdk/index.d.ts", "import": "./dist/sdk/index.js"}},
-  "files": ["dist", "README.md"],
+  "files": ["dist", "control.mjs", "README.md"],
   "dependencies": {"ws": "^8.18.0"}
 }

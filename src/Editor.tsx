@@ -1,9 +1,10 @@
-import { useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import { ArrowDown, ArrowUp, ImagePlus, Plus, Trash2 } from './icons';
 import { Dialog, FontField, IconButton, LanguageField } from './components';
 import { kindLabel, useText } from './locale';
 import { call, newId, type Item, type Media, type Slide } from './types';
 import { WallpaperGallery } from './WallpaperGallery';
+import { Stage } from './Stage';
 import { applySongText, formatSongText } from './song-text';
 
 export function newItem(kind: Item['kind'], language: string): Item {
@@ -17,21 +18,27 @@ function shift<T>(values: T[], index: number, direction: number) {
   return next;
 }
 
-export function ItemEditor({ initial, close, save, canDelete, remove, inSchedule, startWholeSong = false }: {
-  initial: Item; close: () => void; save: (item: Item, copyToLibrary: boolean) => Promise<void>; canDelete: boolean;
-  remove: (id: string) => Promise<void>; inSchedule: boolean; startWholeSong?: boolean;
+export function ItemEditor({ initial, close, save, canDelete, remove, inSchedule, startWholeSong = false, importedDraft = false, canAddToSchedule = false, quickSong = false }: {
+  initial: Item; close: () => void; save: (item: Item, copyToLibrary: boolean, addToSchedule: boolean) => Promise<void>; canDelete: boolean;
+  remove: (id: string) => Promise<void>; inSchedule: boolean; startWholeSong?: boolean; importedDraft?: boolean; canAddToSchedule?: boolean; quickSong?: boolean;
 }) {
   const [item, setItem] = useState(initial);
-  const [songText, setSongText] = useState<string | null>(() => startWholeSong ? formatSongText(initial.slides) : null);
+  const [songText, setSongText] = useState<string | null>(() => quickSong ? '' : startWholeSong ? formatSongText(initial.slides) : null);
   const [key, setKey] = useState(initial.slides[0].id);
   const [copyToLibrary, setCopyToLibrary] = useState(false);
+  const [addToSchedule, setAddToSchedule] = useState(false);
+  const [previewIndex, setPreviewIndex] = useState(0);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [showAppearance, setShowAppearance] = useState(false);
   const [orderSection, setOrderSection] = useState(initial.slides[0].id);
   const t = useText();
+  const reviewSlides = useMemo(() => importedDraft ? songText === null ? item.slides : applySongText(item, songText).slides : [],
+    [item, songText, importedDraft]);
+  const reviewSlide = reviewSlides[Math.min(previewIndex, reviewSlides.length - 1)];
   const current = item.slides.find(slide => slide.id === key) ?? item.slides[0];
+  const simple = quickSong && songText !== null;
   const set = (patch: Partial<Item>) => setItem(value => ({ ...value, ...patch }));
   function update(patch: Partial<Slide>) { setItem(value => ({ ...value, slides: value.slides.map(slide => slide.id === current.id ? { ...slide, ...patch } : slide) })); }
   function add(label: string) {
@@ -67,6 +74,7 @@ export function ItemEditor({ initial, close, save, canDelete, remove, inSchedule
   function toggleSongText() {
     setProblem('');
     if (songText === null) { setSongText(formatSongText(item.slides)); return; }
+    if (quickSong && !songText.trim()) { setSongText(null); return; }
     const draft = editedSong();
     if (draft) { setItem(draft); setSongText(null); }
   }
@@ -79,7 +87,7 @@ export function ItemEditor({ initial, close, save, canDelete, remove, inSchedule
     const blank = draft.slides.find(slide => !slide.text.trim() && !slide.mediaId && !slide.backgroundId);
     if (blank) { setKey(blank.id); setProblem(t('Add text or media to each section.')); return; }
     setBusy(true);
-    try { await save(draft, copyToLibrary); }
+    try { await save(draft, copyToLibrary, importedDraft && canAddToSchedule && addToSchedule); }
     catch (error) { setProblem((error as Error).message); }
     finally { setBusy(false); }
   }
@@ -88,15 +96,15 @@ export function ItemEditor({ initial, close, save, canDelete, remove, inSchedule
       <div className="dialog-body editor-body">
         <div className="fields-row editor-meta">
           <label className="field grow">{t('Title')}<input autoFocus value={item.title} onChange={event => set({ title: event.target.value })} required maxLength={200} /></label>
-          <label className="field">{t('Type')}<select aria-label={t('Type')} value={item.kind} disabled={songText !== null || !!item.source} onChange={event => set({ kind: event.target.value as Item['kind'] })}>
+          {!simple && <><label className="field">{t('Type')}<select aria-label={t('Type')} value={item.kind} disabled={songText !== null || !!item.source} onChange={event => set({ kind: event.target.value as Item['kind'] })}>
             {Object.entries(kindLabel).map(([value, name]) => <option key={value} value={value}>{t(name)}</option>)}
           </select></label>
-          <LanguageField value={item.language} change={language => set({ language })} />
+          <LanguageField value={item.language} change={language => set({ language })} /></>}
         </div>
-        <div className="fields-row">
+        {!simple && <div className="fields-row">
           <label className="field grow">{t('Author')}<input value={item.author} onChange={event => set({ author: event.target.value })} maxLength={200} /></label>
           <label className="field grow">{t('Tags')}<input value={item.tags} onChange={event => set({ tags: event.target.value })} maxLength={350} placeholder={t('Hymn, Easter, Youth…')} /></label>
-        </div>
+        </div>}
         {item.source && <div className="song-source">
           <strong>{t('Source') + ' · Resurse Creștine'}{item.source.author && ' · ' + item.source.author}</strong>
           <span className="muted">{item.source.url}</span>
@@ -109,7 +117,7 @@ export function ItemEditor({ initial, close, save, canDelete, remove, inSchedule
           {t('Whole song lyrics')}
           <textarea spellCheck={false} rows={12} value={songText}
             onChange={event => { setSongText(event.target.value); setProblem(''); }} />
-          <small className="muted">{t('Put section labels on their own line, such as [Verse 1], Chorus:, or Refren:.')}</small>
+          <small className="muted">{t(simple ? 'Leave a blank line between slides.' : 'Put section labels on their own line, such as [Verse 1], Chorus:, or Refren:.')}</small>
         </label> : <div className="editor-work">
           <div className="editor-sections">
             <h3>{t('Slides')}</h3>
@@ -166,6 +174,15 @@ export function ItemEditor({ initial, close, save, canDelete, remove, inSchedule
             {item.order.length > 0 && <button type="button" className="button" onClick={() => set({ order: [] })}>{t('Reset order')}</button>}
           </div>
         </details>}
+        {reviewSlide && <figure className="settings-slide-preview" aria-label={t('Slide preview')}>
+          <figcaption>{t('Slide preview')} · {reviewSlide.label}</figcaption>
+          <div className="settings-slide-canvas"><Stage slide={reviewSlide} /></div>
+          {reviewSlides.length > 1 && <label className="field">{t('Preview slide')}
+            <select value={reviewSlide.id} onChange={event => setPreviewIndex(reviewSlides.findIndex(slide => slide.id === event.target.value))}>
+              {reviewSlides.map((slide, index) => <option value={slide.id} key={slide.id}>{index + 1}. {slide.label}</option>)}
+            </select>
+          </label>}
+        </figure>}
         {problem && <p className="form-error" role="alert">{problem}</p>}
       </div>
       <footer className="dialog-footer">
@@ -175,6 +192,8 @@ export function ItemEditor({ initial, close, save, canDelete, remove, inSchedule
           void remove(item.id).catch(error => setProblem(error.message)).finally(() => setBusy(false));
         }}>{t(confirmDelete ? 'Confirm delete' : 'Delete from library')}</button>}
         <div className="spacer" />
+        {importedDraft && canAddToSchedule && <label className="check"><input type="checkbox" checked={addToSchedule}
+          onChange={event => setAddToSchedule(event.target.checked)} />{t('Also add to the current schedule')}</label>}
         {inSchedule && <label className="check"><input type="checkbox" checked={copyToLibrary} onChange={event => setCopyToLibrary(event.target.checked)} />{t('Also save a new library copy')}</label>}
         <button type="button" className="button" onClick={close}>{t('Cancel')}</button>
         <button className="button primary" type="submit" disabled={busy}>{t('Save')}</button>

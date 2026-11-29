@@ -2,13 +2,14 @@ import { useEffect, useState } from 'react';
 import { scriptureSlide } from './bible-layout';
 import { FontField } from './components';
 import { useText } from './locale';
+import { onMac } from './platform';
 import { SettingsAction } from './SettingsAction';
 import { Stage } from './Stage';
 import { call, type Profile, type Settings, type Translation, type Verse } from './types';
 
-type SlideAppearance = Pick<Settings, 'backgroundId' | 'backgroundType' | 'scriptureTextEffects'>;
+type SlideAppearance = Pick<Settings, 'backgroundId' | 'backgroundType' | 'scriptureTextEffects' | 'scriptureChurchName'>;
 type BiblePair = Pick<Profile, 'translation' | 'secondary'>;
-export type BibleStyle = Pick<Translation, 'font' | 'textColor' | 'bold' | 'italic' | 'projectCopyright'>;
+export type BibleStyle = Pick<Translation, 'font' | 'textColor' | 'bold' | 'italic'>;
 
 function BibleSlidePreview({ primary, secondary, background }: {
   primary: Translation; secondary?: Translation; background: SlideAppearance;
@@ -33,7 +34,7 @@ function BibleSlidePreview({ primary, secondary, background }: {
   };
   return <figure className="settings-slide-preview" aria-label={t('Slide preview')}>
     <figcaption>{t('Slide preview')}</figcaption>
-    <div className="settings-slide-canvas"><Stage slide={slide} textEffects={background.scriptureTextEffects} /></div>
+    <div className="settings-slide-canvas"><Stage slide={slide} textEffects={background.scriptureTextEffects} scriptureChurchName={background.scriptureChurchName} /></div>
   </figure>;
 }
 
@@ -75,8 +76,9 @@ export function BibleTranslationStyle({ bible, background, busy, save }: {
 }) {
   const t = useText();
   const [draft, setDraft] = useState<BibleStyle>({});
+  const [pickerError, setPickerError] = useState('');
   const saved = { font: bible.font ?? 'System', textColor: bible.textColor ?? '#ffffff',
-    bold: bible.bold ?? true, italic: bible.italic ?? false, projectCopyright: bible.projectCopyright !== false };
+    bold: bible.bold ?? true, italic: bible.italic ?? false };
   const value = { ...saved, ...draft };
   const changed = (Object.keys(draft) as (keyof BibleStyle)[]).some(key => value[key] !== saved[key]);
   const change = (patch: BibleStyle) => setDraft(previous => ({ ...previous, ...patch }));
@@ -84,20 +86,29 @@ export function BibleTranslationStyle({ bible, background, busy, save }: {
     <fieldset className="translation-style" data-setting="bible-style" tabIndex={-1} disabled={busy}>
       <FontField label={t('Scripture font')} value={value.font} change={font => change({ font })} />
       <div className="bible-style-controls">
-        <label className="bible-verse-color">{t('Slide text color')}
+        {onMac ? <div className="bible-verse-color">
+          <span>{t('Slide text color')}</span>
+          <button className="bible-color-button" type="button" aria-label={bible.title + ' · ' + t('Slide text color')}
+            onClick={async () => {
+              setPickerError('');
+              try {
+                const textColor = await call<string | null>('pickBibleColor', {
+                  color: value.textColor, title: t('Slide text color'), confirm: t('Choose color'), cancel: t('Cancel')
+                });
+                if (textColor) change({ textColor });
+              } catch (error) { setPickerError((error as Error).message); }
+            }}><span style={{ backgroundColor: value.textColor }} /></button>
+        </div> : <label className="bible-verse-color">{t('Slide text color')}
           <input type="color" aria-label={bible.title + ' · ' + t('Slide text color')} value={value.textColor}
             onChange={event => change({ textColor: event.target.value })} />
-        </label>
+        </label>}
         <label className="check"><input type="checkbox" checked={value.bold}
           onChange={event => change({ bold: event.target.checked })} />{t('Bold')}</label>
         <label className="check"><input type="checkbox" checked={value.italic}
           onChange={event => change({ italic: event.target.checked })} />{t('Italic')}</label>
       </div>
-      {bible.copyright.trim() && <label className="check bible-attribution" title={t("Keep publisher attribution on slides when your permission requires it.")}>
-        <input type="checkbox" checked={value.projectCopyright} onChange={event => change({ projectCopyright: event.target.checked })} />
-        {t('Show publisher attribution on slides')}
-      </label>}
     </fieldset>
+    {pickerError && <p className="form-error" role="alert">{pickerError}</p>}
     {changed && <div className="settings-save-bibles">
       <SettingsAction name="Check" label={t('Save translation appearance')} className="button primary" disabled={busy} onClick={async () => {
         if (await save(draft)) setDraft({});

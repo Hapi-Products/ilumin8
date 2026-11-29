@@ -5,21 +5,35 @@ import { call } from './types';
 const activeAttribute = 'data-native-settings-control';
 const clippingOverflow = /^(auto|scroll|hidden|clip|overlay)$/;
 const maxControls = 64;
+const iconButtons = '.settings-detail button.icon-button';
 
-function isVisible(button: HTMLElement, bounds: DOMRect, width: number, height: number) {
+type ClipBounds = { left: number; top: number; right: number; bottom: number };
+
+function clipsTo(element: HTMLElement): ClipBounds {
+  const { overflowX, overflowY } = getComputedStyle(element);
+  const clipsX = clippingOverflow.test(overflowX);
+  const clipsY = clippingOverflow.test(overflowY);
+  const bounds = clipsX || clipsY ? element.getBoundingClientRect() : undefined;
+  const left = clipsX && bounds ? bounds.left + element.clientLeft : -Infinity;
+  const top = clipsY && bounds ? bounds.top + element.clientTop : -Infinity;
+  return {
+    left, top,
+    right: clipsX ? left + element.clientWidth : Infinity,
+    bottom: clipsY ? top + element.clientHeight : Infinity
+  };
+}
+
+function isVisible(button: HTMLElement, bounds: DOMRect, width: number, height: number, clips: Map<HTMLElement, ClipBounds>) {
   if (!button.checkVisibility() || bounds.width <= 0 || bounds.height <= 0 ||
       bounds.left < 0 || bounds.top < 0 || bounds.right > width || bounds.bottom > height) return false;
 
   for (let parent = button.parentElement; parent; parent = parent.parentElement) {
-    const style = getComputedStyle(parent);
-    const clipsX = clippingOverflow.test(style.overflowX);
-    const clipsY = clippingOverflow.test(style.overflowY);
-    if (!clipsX && !clipsY) continue;
-    const outer = parent.getBoundingClientRect();
-    const left = outer.left + parent.clientLeft;
-    const top = outer.top + parent.clientTop;
-    if ((clipsX && (bounds.left < left || bounds.right > left + parent.clientWidth)) ||
-        (clipsY && (bounds.top < top || bounds.bottom > top + parent.clientHeight))) return false;
+    let clip = clips.get(parent);
+    if (!clip) {
+      clip = clipsTo(parent);
+      clips.set(parent, clip);
+    }
+    if (bounds.left < clip.left || bounds.right > clip.right || bounds.top < clip.top || bounds.bottom > clip.bottom) return false;
   }
   return true;
 }
@@ -44,19 +58,21 @@ export function useSettingsGlass(ready: boolean, accent: string | undefined) {
       const width = window.innerWidth;
       const height = window.innerHeight;
       const buttons = new Set<HTMLElement>();
+      const clips = new Map<HTMLElement, ClipBounds>();
       const controls = [];
-      for (const button of root.querySelectorAll<HTMLButtonElement>('.settings-body button.icon-button')) {
+      for (const button of root.querySelectorAll<HTMLButtonElement>(iconButtons)) {
         if (controls.length >= maxControls) break;
         const symbol = button.dataset.settingsSymbol ?? button.querySelector<HTMLElement>('[data-native-symbol]')?.dataset.nativeSymbol;
         if (!symbol) continue;
         const bounds = button.getBoundingClientRect();
-        if (!isVisible(button, bounds, width, height)) continue;
+        if (!isVisible(button, bounds, width, height, clips)) continue;
         const id = identifiers.get(button) ?? ++nextId;
         identifiers.set(button, id);
         buttons.add(button);
         controls.push({
           id, symbol, x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height, disabled: button.disabled,
-          pressed: button === pressed, appearance: button.classList.contains('primary') ? 'primary' :
+          hovered: button.matches(':hover'), pressed: button === pressed,
+          appearance: button.classList.contains('primary') ? 'primary' :
             button.classList.contains('danger') ? 'danger' : 'regular'
         });
       }
@@ -80,6 +96,11 @@ export function useSettingsGlass(ready: boolean, accent: string | undefined) {
       pressed = event.target.closest<HTMLElement>('[' + activeAttribute + ']');
       if (pressed) schedule();
     }
+    function hoverChanged(event: PointerEvent) {
+      const target = event.target instanceof Element ? event.target.closest(iconButtons) : null;
+      const previous = event.relatedTarget instanceof Element ? event.relatedTarget.closest(iconButtons) : null;
+      if (target !== previous) schedule();
+    }
     function release() { if (pressed) { pressed = null; schedule(); } }
 
     const changes = new MutationObserver(schedule);
@@ -88,6 +109,8 @@ export function useSettingsGlass(ready: boolean, accent: string | undefined) {
     const resize = new ResizeObserver(schedule);
     resize.observe(root);
     window.addEventListener('scroll', schedule, true);
+    root.addEventListener('pointerover', hoverChanged);
+    root.addEventListener('pointerout', hoverChanged);
     window.addEventListener('pointerdown', pointerDown);
     window.addEventListener('pointerup', release);
     window.addEventListener('pointercancel', release);
@@ -98,6 +121,8 @@ export function useSettingsGlass(ready: boolean, accent: string | undefined) {
       changes.disconnect();
       resize.disconnect();
       window.removeEventListener('scroll', schedule, true);
+      root.removeEventListener('pointerover', hoverChanged);
+      root.removeEventListener('pointerout', hoverChanged);
       window.removeEventListener('pointerdown', pointerDown);
       window.removeEventListener('pointerup', release);
       window.removeEventListener('pointercancel', release);

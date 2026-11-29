@@ -210,6 +210,72 @@ test('phone song additions are atomic, idempotent and follow the operator’s ac
   } finally { store.close(); }
 });
 
+test('a paired pastor schedules an exact scripture range and gets the operator’s current service', async t => {
+  const host = Object.values(networkInterfaces()).flat().find(entry => entry.family === 'IPv4' && !entry.internal)?.address;
+  if (!host) { t.skip('No LAN interface is available for the TLS integration test.'); return; }
+  const pastor = { id: '160edeb1-8b35-4554-81aa-67ef3833d5ac', firstName: 'Pastor', canAddScripture: true };
+  const stationId = '8868b39c-63aa-45c5-9e13-497348240bdb';
+  const { api, store, presentation } = workspace(t, { phoneStationId: () => stationId, phoneResolveIdentity: async () => pastor });
+  const original = api.activePhoneSchedule();
+  const translation = store.saveBible({ title: 'Test Bible', language: 'en', copyright: 'Public domain', books: { 1: 'Genesis' },
+    verses: [1, 2, 3, 4].map(verse => ({ book: 1, chapter: 1, verse, text: 'Verse ' + verse })) });
+  store.saveProfile({ ...store.profiles().find(item => item.id === original.profileId), translation: translation.id });
+  const { url } = await api.start({ mode: 'network', host, address: servername, port: await freePort(host), certificate, key });
+  const send = secureClient(host, url);
+  const invite = api.phoneInvite({ scheduleAccess: true });
+  const { body: { token } } = await send('/remote/pair', { data: { code: new URL(invite.url).hash.slice(1), statiTicket: 'T'.repeat(43) } });
+  const add = data => send('/remote/scripture/add', { token, data });
+  const selection = { scheduleId: original.id, translationId: translation.id, book: 1, chapter: 1, verse: 2, endVerse: 3 };
+  assert.equal((await add(selection)).status, 403);
+  api.phoneApprove(api.phoneStatus().approvalRequests[0].id);
+  const state = await send('/remote/state', { token });
+  assert.equal(state.body.service.name, original.name);
+  assert.equal(state.body.scripture.books[0].name, 'Genesis');
+  assert.equal((await add({ ...selection, endVerse: 5 })).status, 404);
+  assert.deepEqual((await add(selection)).body, { title: 'Genesis 1:2-3', added: true });
+  assert.equal((await add(selection)).body.added, false);
+  const scheduled = store.getSchedule(original.id).entries.at(-1);
+  assert.deepEqual(scheduled.item.slides.map(slide => slide.text), ['Verse 2', 'Verse 3']);
+  assert.deepEqual(scheduled.addedBy, { id: pastor.id, firstName: pastor.firstName });
+  assert.equal(presentation.state.live, null);
+  assert.equal((await send('/remote/state', { token })).body.service.entries.at(-1).title, scheduled.item.title);
+  api.phoneSetAccess({ id: pastor.id, access: 'view' });
+  const view = (await send('/remote/state', { token })).body;
+  assert.equal(view.service.name, original.name);
+  assert.equal(view.scripture, undefined);
+  assert.equal((await add(selection)).status, 403);
+  assert.equal((await add({ ...selection, scheduleId: 'wrong-service' })).status, 403);
+});
+
+test('a verified Mixer can take scheduled song cues live with approval and cannot upload songs', async t => {
+  const host = Object.values(networkInterfaces()).flat().find(entry => entry.family === 'IPv4' && !entry.internal)?.address;
+  if (!host) { t.skip('No LAN interface is available for the TLS integration test.'); return; }
+  const mixer = { id: '160edeb1-8b35-4554-81aa-67ef3833d5ac', firstName: 'Mixer', mixer: true, canAddScripture: true };
+  const stationId = '8868b39c-63aa-45c5-9e13-497348240bdb';
+  const { api, store, presentation } = workspace(t, { phoneStationId: () => stationId, phoneResolveIdentity: async () => mixer });
+  const schedule = api.activePhoneSchedule();
+  const song = schedule.entries.find(entry => entry.item.kind === 'song');
+  const { url } = await api.start({ mode: 'network', host, address: servername, port: await freePort(host), certificate, key });
+  const send = secureClient(host, url);
+  const invite = api.phoneInvite({ scheduleAccess: true });
+  const { body: { token } } = await send('/remote/pair', { data: { code: new URL(invite.url).hash.slice(1), statiTicket: 'M'.repeat(43) } });
+  const take = data => send('/remote/schedule/live', { token, data });
+  const cue = { scheduleId: schedule.id, entryId: song.id, revision: 0 };
+  assert.equal((await take(cue)).status, 403);
+  api.phoneApprove(api.phoneStatus().approvalRequests[0].id);
+  const state = (await send('/remote/state', { token })).body;
+  assert.equal(state.service.canTakeLive, true);
+  assert.equal(state.scheduleAccess, undefined);
+  assert.equal((await send('/remote/songs', { token })).status, 403);
+  assert.equal((await take({ ...cue, scheduleId: 'wrong-service' })).status, 409);
+  assert.equal((await take({ ...cue, entryId: 'missing-entry' })).status, 404);
+  assert.equal((await take(cue)).status, 200);
+  assert.equal(presentation.state.live.entryId, song.id);
+  assert.equal(presentation.state.live.index, 0);
+  assert.equal((await take(cue)).status, 409);
+  assert.equal(store.getSchedule(schedule.id).entries.length, schedule.entries.length);
+});
+
 
 test('a verified Stați account keeps its song credit and shares service-only access across its paired devices', async t => {
   const host = Object.values(networkInterfaces()).flat().find(entry => entry.family === 'IPv4' && !entry.internal)?.address;

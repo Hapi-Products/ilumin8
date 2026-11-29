@@ -46,6 +46,23 @@
         <p class="cue-empty" hidden>No upcoming cue.</p>
       </section>
     </div>
+    <details id="live-service" class="live-service" hidden>
+      <summary><span>Service</span><strong id="live-service-name" dir="auto"></strong></summary>
+      <ol id="live-service-items"></ol>
+      <p id="live-service-empty" class="song-notice" hidden>No items in this service.</p>
+      <p id="live-service-notice" class="song-notice" role="status" hidden></p>
+      <form id="scripture-form" hidden>
+        <h3>Add scripture</h3>
+        <label>Book<select id="scripture-book" required></select></label>
+        <div class="scripture-fields">
+          <label>Chapter<input id="scripture-chapter" type="number" min="1" step="1" inputmode="numeric" required></label>
+          <label>First verse<input id="scripture-verse" type="number" min="1" step="1" inputmode="numeric" required></label>
+          <label>Last verse <small>(optional)</small><input id="scripture-end" type="number" min="1" step="1" inputmode="numeric"></label>
+        </div>
+        <button id="scripture-add" type="submit" class="song-action">Add to service</button>
+        <p id="scripture-notice" class="song-notice" role="status" hidden></p>
+      </form>
+    </details>
     <section id="phone-songs" aria-label="Schedule songs" hidden>
       <div class="songs-heading">
         <h2 id="song-schedule">Schedule</h2>

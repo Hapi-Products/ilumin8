@@ -15,7 +15,19 @@ const elements = {
   timerValue: document.querySelector('#timer-value'),
   timerMinutes: document.querySelector('#timer-minutes'),
   timerStart: document.querySelector('#timer-start'),
-  timerClear: document.querySelector('#timer-clear')
+  timerClear: document.querySelector('#timer-clear'),
+  service: document.querySelector('#live-service'),
+  serviceName: document.querySelector('#live-service-name'),
+  serviceItems: document.querySelector('#live-service-items'),
+  serviceEmpty: document.querySelector('#live-service-empty'),
+  serviceNotice: document.querySelector('#live-service-notice'),
+  scripture: document.querySelector('#scripture-form'),
+  book: document.querySelector('#scripture-book'),
+  chapter: document.querySelector('#scripture-chapter'),
+  verse: document.querySelector('#scripture-verse'),
+  endVerse: document.querySelector('#scripture-end'),
+  addScripture: document.querySelector('#scripture-add'),
+  scriptureNotice: document.querySelector('#scripture-notice')
 };
 const invitePattern = /^([0-9a-f]{48})(?:\?profile=([A-Za-z0-9_-]{43}))?$/;
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
@@ -49,6 +61,13 @@ let serviceAccess = 'control';
 let timerAccess = false;
 let timerEndAt = null;
 let timerBusy = false;
+let liveService;
+let scriptureOptions;
+let renderedService = '';
+let renderedScripture = '';
+let scriptureBusy = false;
+let serviceBusy = false;
+let renderedServiceId = '';
 const phoneSongs = createPhoneSongs(
   (path, options) => request(path, { ...options, authorization: token }),
   () => render()
@@ -105,6 +124,90 @@ function renderTimer() {
   elements.timerClear.disabled = !fresh() || timerBusy || timerEndAt === null;
 }
 
+function renderService() {
+  elements.service.hidden = connection !== 'connected' || !liveService || phoneSongs.selected();
+  if (elements.service.hidden) return;
+  const serviceKey = JSON.stringify(liveService);
+  if (liveService.id !== renderedServiceId) {
+    optional(elements.serviceNotice, '');
+    renderedServiceId = liveService.id;
+  }
+  if (serviceKey !== renderedService) {
+    text(elements.serviceName, liveService.name);
+    elements.serviceItems.replaceChildren(...liveService.entries.map(entry => {
+      const item = document.createElement('li');
+      item.dir = 'auto';
+      if (liveService.canTakeLive && ['song', 'scripture'].includes(entry.kind)) {
+        const row = document.createElement('div');
+        const label = document.createElement('span');
+        label.textContent = entry.title;
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'song-action';
+        button.textContent = 'Go live';
+        button.setAttribute('aria-label', 'Go live with ' + entry.title);
+        button.addEventListener('click', () => void takeServiceItem(entry));
+        row.append(label, button);
+        item.append(row);
+      } else item.textContent = entry.title;
+      return item;
+    }));
+    elements.serviceEmpty.hidden = liveService.entries.length > 0;
+    renderedService = serviceKey;
+  }
+  for (const button of elements.serviceItems.querySelectorAll('button')) button.disabled = !fresh() || serviceBusy;
+  elements.scripture.hidden = !scriptureOptions;
+  if (!scriptureOptions) return;
+  const scriptureKey = `${liveService.id}:${scriptureOptions.translationId}`;
+  if (scriptureKey !== renderedScripture) {
+    elements.scripture.reset();
+    optional(elements.scriptureNotice, '');
+    elements.book.replaceChildren(...scriptureOptions.books.map(book => new Option(book.name, String(book.id))));
+    renderedScripture = scriptureKey;
+  }
+  elements.addScripture.disabled = !fresh() || scriptureBusy;
+}
+
+async function takeServiceItem(entry) {
+  if (!liveService?.canTakeLive || !snapshot || !fresh() || serviceBusy) return;
+  const data = { scheduleId: liveService.id, entryId: entry.id, revision: snapshot.revision };
+  serviceBusy = true;
+  renderService();
+  try {
+    const { status, body } = await request('/remote/schedule/live', { data, authorization: token });
+    if (status === 200) accept(body);
+    optional(elements.serviceNotice, status === 200 ? `${entry.title} is live.` : body?.error ?? 'Couldn’t send this cue live.');
+  } catch {
+    optional(elements.serviceNotice, 'Couldn’t reach Ilumin8.');
+  } finally {
+    serviceBusy = false;
+    renderService();
+  }
+}
+
+async function addScripture(event) {
+  event.preventDefault();
+  if (!liveService || !scriptureOptions || !fresh() || scriptureBusy || !elements.scripture.reportValidity()) return;
+  const data = {
+    scheduleId: liveService.id, translationId: scriptureOptions.translationId, book: Number(elements.book.value),
+    chapter: elements.chapter.valueAsNumber, verse: elements.verse.valueAsNumber,
+    endVerse: elements.endVerse.value ? elements.endVerse.valueAsNumber : elements.verse.valueAsNumber
+  };
+  scriptureBusy = true;
+  renderService();
+  try {
+    const { status, body } = await request('/remote/scripture/add', { data, authorization: token });
+    optional(elements.scriptureNotice, status === 200
+      ? body.added ? `${body.title} added.` : `${body.title} is already in the service.`
+      : body?.error ?? 'Couldn’t add this passage.');
+  } catch {
+    optional(elements.scriptureNotice, 'Couldn’t reach Ilumin8.');
+  } finally {
+    scriptureBusy = false;
+    renderService();
+  }
+}
+
 function render(detail = '') {
   text(elements.connection, connectionLabels[connection]);
   elements.connection.dataset.state = connection;
@@ -119,10 +222,12 @@ function render(detail = '') {
     renderCue(elements.next, snapshot.next);
   }
   const modeNotice = snapshot?.mode === 'black' ? 'The audience screen is black.' :
-    snapshot?.mode === 'logo' ? 'The audience screen is showing the logo.' : '';
+    snapshot?.mode === 'logo' ? 'The audience screen is showing the logo.' :
+    snapshot?.mode === 'payment' ? 'The audience screen is showing the payment slide.' : '';
   optional(elements.notice, detail || (connection === 'connected' ? stepNotice || (serviceAccess === 'view' ? 'View-only access for this service.' : modeNotice) : ''));
   renderControls();
   renderTimer();
+  renderService();
 }
 
 function restoreToken() {
@@ -235,6 +340,8 @@ async function refresh() {
       scheduleAccess = false;
       render('The operator blocked this phone for this service.');
     } else if (status === 200) {
+      liveService = body?.service;
+      scriptureOptions = body?.scripture;
       scheduleAccess = body?.scheduleAccess === true;
       slideAccess = body?.slideAccess !== false;
       serviceAccess = body?.access === 'view' ? 'view' : 'control';
@@ -322,6 +429,7 @@ elements.timer.addEventListener('submit', event => {
   if (elements.timerMinutes.reportValidity()) void changeTimer(elements.timerMinutes.valueAsNumber * 60);
 });
 elements.timerClear.addEventListener('click', () => void changeTimer(null));
+elements.scripture.addEventListener('submit', event => void addScripture(event));
 window.setInterval(renderTimer, 1000);
 elements.previous.addEventListener('click', () => void step('previous'));
 elements.forward.addEventListener('click', () => void step('next'));

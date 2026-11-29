@@ -213,7 +213,17 @@ async function presentationToolbar(electron, page, id) {
   }, id);
 }
 async function openOperatorPanel(electron, page, name) {
-  const menuItemId = { Library: 'workspace-library', Schedule: 'workspace-schedule', Help: 'help-guide' }[name];
+  if ((name === 'Library' || name === 'Schedule') && await page.locator('.native-glass').count()) {
+    await electron.evaluate(({ BrowserWindow }, { addon, item }) => {
+      const native = process.getBuiltinModule('node:module').createRequire(addon)(addon);
+      const window = BrowserWindow.getAllWindows().find(value => value.webContents.getURL().endsWith('/index.html'));
+      native.testClick(window.getNativeWindowHandle(), item);
+    }, { addon: resolve('build/macos-glass.node'), item: name.toLowerCase() });
+    return;
+  }
+  const menuItemId = { Library: 'workspace-library', Schedule: 'workspace-schedule', Help: 'help-guide',
+    'Import media': 'import-media', 'Import songs': 'import-songs',
+    'Move library above schedule': 'library-position-above', 'Move library below schedule': 'library-position-below' }[name];
   if (menuItemId) {
     await electron.evaluate(({ BrowserWindow, Menu }, id) => {
       const window = BrowserWindow.getAllWindows().find(value => value.webContents.getURL().endsWith('/index.html'));
@@ -227,18 +237,60 @@ async function openOperatorPanel(electron, page, name) {
     await page.getByRole('button', { name, exact: true }).click();
     return;
   }
-  const id = { Wallpapers: 'wallpapers', Settings: 'preferences', 'Audience output': 'audience-output' }[name];
+  const id = { Wallpapers: 'wallpapers', Settings: 'preferences', 'Audience output': 'audience-output', 'Payment slide': 'payment' }[name];
   await electron.evaluate(({ Menu, BrowserWindow }, paths) => {
     const native = process.getBuiltinModule('node:module').createRequire(paths.addon)(paths.addon);
     const window = BrowserWindow.getAllWindows().find(value => value.webContents.getURL().endsWith('/index.html'));
     if (native.testClick) native.testClick(window.getNativeWindowHandle(),
-      paths.id === 'wallpapers' ? paths.id : paths.id === 'audience-output');
+      ['wallpapers', 'payment'].includes(paths.id) ? paths.id : paths.id === 'audience-output');
     else {
       const item = Menu.getApplicationMenu().getMenuItemById(paths.id);
       item.click(item, window, {});
     }
   }, { id, addon: resolve('build/macos-glass.node') });
 }
+async function clickLibraryToolbar(electron, popup, item, native) {
+  const label = item === 'dock' ? 'Dock Library' : 'New song';
+  if (!native) {
+    await popup.getByRole('button', { name: label }).click();
+    return;
+  }
+  await popup.locator('body[data-native-toolbar]').waitFor();
+  assert.equal(await popup.getByRole('button', { name: label }).count(), 0);
+  const window = await electron.browserWindow(popup);
+  const pressed = await window.evaluate((value, { addon, item }) => {
+    const glass = process.getBuiltinModule('node:module').createRequire(addon)(addon);
+    return glass.testLibraryToolbar?.(value.getNativeWindowHandle(), item);
+  }, { addon: resolve('build/macos-glass.node'), item });
+  assert.equal(pressed, label, 'The native glass toolbar control is present and labeled');
+}
+
+async function verifyLibraryDrop(electron, popup) {
+  const window = await electron.browserWindow(popup);
+  assert(await window.evaluate(value => {
+    const contents = value.getBounds();
+    const parent = value.getParentWindow().getBounds();
+    // A move after returning to the workspace must cancel the tentative dock.
+    const outside = { ...contents, x: parent.x - contents.width - 10 };
+    const inside = { ...contents, x: parent.x + 8, y: parent.y + 8 };
+    for (const bounds of [outside, inside, outside]) {
+      value.setBounds(bounds);
+      value.emit('moved');
+      if (value.isDestroyed()) return false;
+    }
+    return true;
+  }), 'An in-progress drag must leave the floating window alive');
+  await new Promise(resolve => setTimeout(resolve, 180));
+  await popup.getByRole('textbox', { name: 'Search songs' }).waitFor();
+  const closed = popup.waitForEvent('close');
+  await window.evaluate(value => {
+    const parent = value.getParentWindow().getBounds();
+    value.setPosition(parent.x + 8, parent.y + 8);
+    value.emit('moved');
+  });
+  await closed;
+}
+
 async function settingsWindow(electron, operator) {
   if (!['darwin', 'win32'].includes(process.platform)) return operator;
   for (let attempt = 0; attempt < 60; attempt++) {
@@ -326,10 +378,56 @@ async function workspace() {
       }
     }
     await preview.getByRole('heading', { name: 'Amazing Grace' }).waitFor();
+    if (process.platform === 'darwin') {
+      assert.equal(await preview.locator('.deck-label').innerText(), 'Preview');
+      await live.getByRole('heading', { name: 'Live', exact: true }).waitFor();
+      if (await page.locator('.workspace-glass').count()) {
+        await page.locator('#content-library .tabs[data-mac-glass-control="group"]').waitFor();
+      }
+    }
     assert.equal(await preview.getByRole('button', { name: 'Go Live', exact: true }).isEnabled(), true);
     assert.equal(await page.locator('.app-header').getByRole('button', { name: 'Go Live', exact: true }).count(), 0);
     await expectSongLive(false);
+    if (process.platform === 'darwin') {
+      const beginDrag = await page.evaluateHandle(() => {
+        const observed = { changes: 0, stop: window.ilumin8.on(event => {
+          if (event.type === 'displays') observed.changes++;
+        }) };
+        return observed;
+      });
+      await electron.evaluate(({ BrowserWindow }) => {
+        const operator = BrowserWindow.getAllWindows().find(window => window.webContents.getURL().endsWith('/index.html'));
+        for (let step = 0; step < 12; step++) operator.emit('move');
+        operator.emit('moved');
+      });
+      // Use the IPC response to drain messages sent by the main process during the simulated drag.
+      await page.evaluate(() => window.ilumin8.call('bootstrap'));
+      assert.equal(await beginDrag.evaluate(observed => { observed.stop(); return observed.changes; }), 0,
+        'Moving within the same display should leave presentation display state alone');
+      await beginDrag.dispose();
+    }
     const libraryPanel = page.locator('#content-library');
+    if (process.platform === 'darwin') {
+      const switcher = libraryPanel.getByRole('group', { name: 'Content library' });
+      const songs = switcher.getByRole('button', { name: 'Songs' });
+      const media = switcher.getByRole('button', { name: 'Media' });
+      await songs.waitFor();
+      const start = await songs.boundingBox();
+      const target = await media.boundingBox();
+      await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2, { steps: 10 });
+      const track = switcher.locator('xpath=self::*[@data-dragging]');
+      await track.waitFor();
+      const position = await track.evaluate(node => Number(node.style.getPropertyValue('--segment-position')));
+      assert(position > 1.5);
+      assert.equal(await songs.getAttribute('aria-pressed'), 'true');
+      await page.mouse.up();
+      await media.and(switcher.locator('[aria-pressed="true"]')).waitFor();
+      await libraryPanel.getByRole('textbox', { name: 'Search media' }).waitFor();
+      await songs.click();
+      await songs.and(switcher.locator('[aria-pressed="true"]')).waitFor();
+    }
     const workspacePanels = page.locator('.sidebar');
     const desk = page.locator('.presentation-workspace');
     const shownWidth = (await desk.boundingBox()).width;
@@ -359,13 +457,65 @@ async function workspace() {
     const detachedSearch = libraryPopup.getByRole('textbox', { name: 'Search songs' });
     await detachedSearch.waitFor({ timeout: 6500 });
     assert.equal(await detachedSearch.inputValue(), 'Amazing');
+    if (availableGlass) {
+      const popup = await electron.browserWindow(libraryPopup);
+      const expectVisibility = async visible => {
+        assert(await popup.evaluate(async (window, visible) => {
+          for (let attempt = 0; attempt < 40 && window.isVisible() !== visible; attempt++) {
+            await new Promise(resolve => setTimeout(resolve, 20));
+          }
+          return window.isVisible() === visible;
+        }, visible));
+      };
+      await clickLibraryToolbar(electron, libraryPopup, 'new', true);
+      const editor = page.getByRole('dialog', { name: 'New song' });
+      await editor.waitFor();
+      assert.equal(await (await electron.browserWindow(page)).evaluate(window => window.isFocused()), true);
+      await expectVisibility(false);
+      await editor.getByRole('button', { name: 'Cancel' }).click();
+      await expectVisibility(true);
+      await libraryPopup.getByRole('button', { name: 'Edit item · Amazing Grace' }).click();
+      const editExisting = page.getByRole('dialog', { name: 'Edit item' });
+      await editExisting.waitFor();
+      await expectVisibility(false);
+      await editExisting.getByRole('button', { name: 'Cancel' }).click();
+      await expectVisibility(true);
+      assert.equal(await detachedSearch.inputValue(), 'Amazing');
+    }
     await detachedSearch.fill('Grace');
-    await libraryPopup.getByRole('button', { name: 'Dock Library' }).click();
+    await clickLibraryToolbar(electron, libraryPopup, 'dock', availableGlass);
     await libraryPanel.waitFor();
     assert.equal(await songSearch.inputValue(), 'Grace');
     await songSearch.clear();
     await openOperatorPanel(electron, page, 'Schedule');
     await schedule.waitFor();
+
+    await openOperatorPanel(electron, page, 'Move library above schedule');
+    await page.waitForFunction(() => document.querySelector('.library-dock').getBoundingClientRect().top <
+      document.querySelector('.schedule').getBoundingClientRect().top);
+    await openOperatorPanel(electron, page, 'Move library below schedule');
+    await page.waitForFunction(() => document.querySelector('.library-dock').getBoundingClientRect().top >
+      document.querySelector('.schedule').getBoundingClientRect().top);
+
+    const songsWindow = electron.waitForEvent('window', { timeout: 6500 });
+    await libraryPanel.getByRole('button', { name: 'Pop out Library' }).click();
+    const songsPopup = await songsWindow;
+    await songsPopup.getByRole('textbox', { name: 'Search songs' }).fill('Grace');
+    assert.equal(await libraryPanel.getByRole('button', { name: 'Songs', exact: true }).count(), 0);
+    const detachedScriptureTab = process.platform === 'darwin' ? 'Scripture' : 'Bible';
+    await libraryPanel.getByRole('button', { name: detachedScriptureTab, exact: true }).click();
+    const scriptureWindow = electron.waitForEvent('window', { timeout: 6500 });
+    await libraryPanel.getByRole('button', { name: 'Pop out Library' }).click();
+    const scripturePopup = await scriptureWindow;
+    await scripturePopup.getByRole('heading', { name: detachedScriptureTab, exact: true }).waitFor();
+    await songsPopup.getByRole('textbox', { name: 'Search songs' }).waitFor();
+    await clickLibraryToolbar(electron, scripturePopup, 'dock', availableGlass);
+    await libraryPanel.getByRole('button', { name: detachedScriptureTab, exact: true }).waitFor();
+    if (process.platform === 'darwin') await verifyLibraryDrop(electron, songsPopup);
+    else await clickLibraryToolbar(electron, songsPopup, 'dock', availableGlass);
+    await libraryPanel.getByRole('button', { name: 'Songs', exact: true }).click();
+    assert.equal(await songSearch.inputValue(), 'Grace');
+    await songSearch.clear();
     await page.waitForFunction(width => Math.abs(document.querySelector('.presentation-workspace').getBoundingClientRect().width - width) < 1, shownWidth);
     await preview.getByRole('heading', { name: 'Amazing Grace' }).waitFor();
     if (availableGlass) await expectNativeGlass(electron, nativePanes);
@@ -462,7 +612,7 @@ async function workspace() {
     await expectSongLive(false);
     await live.getByRole('button', { name: 'Logo', exact: true }).click();
     await live.locator('.canvas-wrap[data-mode="slide"]').waitFor();
-    await preview.getByRole('heading', { name: 'No cue queued', exact: true }).waitFor();
+    await preview.getByRole('heading', { name: process.platform === 'darwin' ? 'Preview' : 'No cue queued', exact: true }).waitFor();
     await live.getByRole('button', { name: 'Return Live to Preview', exact: true }).click();
     await preview.getByRole('heading', { name: 'Doxology', exact: true }).waitFor();
     await live.getByText('No slides live', { exact: true }).waitFor();
@@ -499,6 +649,9 @@ async function workspace() {
     await page.getByRole('button', { name: 'New song' }).click();
     const editor = page.getByRole('dialog', { name: 'New song', exact: true });
     await editor.getByLabel('Title', { exact: true }).fill('Cântare de test');
+    const quickLyrics = editor.getByLabel('Whole song lyrics');
+    assert.equal(await quickLyrics.inputValue(), '');
+    await editor.getByRole('button', { name: 'Edit individual slides' }).click();
     await editor.getByLabel('Language', { exact: true }).fill('ro');
     await editor.getByLabel('Lyrics or slide text').fill('Bucurie pentru toți.');
     await editor.getByRole('button', { name: 'Chorus', exact: true }).click();
@@ -536,11 +689,8 @@ async function workspace() {
           </lyrics></song>`));
       };
     });
-    const onlineLookup = page.getByRole('button', { name: 'Search Resurse Creștine', exact: true });
-    await onlineLookup.click();
-    const online = page.getByRole('dialog', { name: 'Search Resurse Creștine' });
-    await online.getByRole('searchbox', { name: 'Song title' }).fill('Online song');
-    await online.getByRole('button', { name: 'Search', exact: true }).click();
+    await search.fill('Online song');
+    const online = page.getByRole('region', { name: 'Resurse Creștine results', exact: true });
     await online.getByRole('button', { name: /Online song fixture/ }).click();
     const onlineEditor = page.getByRole('dialog', { name: 'Edit item', exact: true });
     const wholeLyrics = onlineEditor.getByRole('textbox', { name: /Whole song lyrics/ });
@@ -565,13 +715,13 @@ async function workspace() {
 
     const setFeatures = settings => page.evaluate(settings => window.ilumin8.call('setSettings', settings), settings);
     assert.equal((await setFeatures({ resurseCrestine: false, songSectionHighlight: false })).ok, true);
-    await onlineLookup.waitFor({ state: 'hidden' });
+    await online.waitFor({ state: 'hidden' });
     await chorusCues.last().locator('.song-section-label').waitFor({ state: 'hidden' });
     const denied = await page.evaluate(() => window.ilumin8.call('searchResurseSongs', 'Online song fixture'));
     assert.equal(denied.ok, false);
     await page.locator('.library').getByRole('button', { name: 'Online song fixture', exact: true }).waitFor();
     assert.equal((await setFeatures({ resurseCrestine: true, songSectionHighlight: true })).ok, true);
-    await onlineLookup.waitFor();
+    await online.waitFor();
     await search.fill('cantare');
 
     const scheduleMenu = schedule.getByRole('button', { name: /^Service schedule · / });
@@ -670,7 +820,7 @@ async function workspace() {
     });
     writeFileSync(clip, Buffer.from(media));
     await chooseFile(electron, clip);
-    await page.getByRole('button', { name: 'Import media' }).click();
+    await openOperatorPanel(electron, page, 'Import media');
     const mediaTile = page.locator('.media-library-grid').getByRole('button', { name: 'Test clip', exact: true });
     const thumbnail = mediaTile.locator('video');
     await thumbnail.waitFor();
@@ -700,9 +850,36 @@ async function workspace() {
     await settingsSearch.fill('RESURSE CRESTINE');
     await settings.getByRole('button', { name: /Search Resurse Creștine.*Features/ }).click();
     await settings.getByRole('switch', { name: 'Search Resurse Creștine' }).waitFor();
+    await settings.getByRole('button', { name: 'Service profiles', exact: true }).click();
+    await settings.getByLabel('Service date and time', { exact: true }).fill('2026-11-12T13:20');
+    await settings.getByRole('button', { name: 'Save service date' }).click();
+    await page.locator('.schedule-name small').getByText('12 NOV 13:20', { exact: true }).waitFor();
+    await settings.getByRole('button', { name: 'Clear service date' }).click();
+    await page.locator('.schedule-name small').waitFor({ state: 'detached' });
+
+    const imageBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR42mNgAQAABQABdqM5GgAAAABJRU5ErkJggg==', 'base64');
+    const paymentImage = join(temp, 'Payment.png');
+    writeFileSync(paymentImage, imageBytes);
+    await chooseFile(electron, paymentImage);
+    await settings.getByRole('button', { name: 'Appearance & language', exact: true }).click();
+    await settings.getByRole('button', { name: 'Choose payment image', exact: true }).click();
+    await settings.getByRole('button', { name: 'Remove payment image', exact: true }).waitFor();
+    await closeSettings(settings);
+    const modeBeforePayment = await live.locator('.canvas-wrap').getAttribute('data-mode');
+    await openOperatorPanel(electron, page, 'Payment slide');
+    await live.getByAltText('Payment', { exact: true }).waitFor();
+    await openOperatorPanel(electron, page, 'Payment slide');
+    await live.getByAltText('Payment', { exact: true }).waitFor({ state: 'detached' });
+    assert.equal(await live.locator('.canvas-wrap').getAttribute('data-mode'), modeBeforePayment);
+    await openOperatorPanel(electron, page, 'Settings');
     await settings.getByRole('button', { name: 'Backgrounds', exact: true }).click();
+    const wallpaperFolder = join(temp, 'workspace', 'Wallpapers');
+    mkdirSync(wallpaperFolder, { recursive: true });
+    writeFileSync(join(wallpaperFolder, 'Auto wallpaper.png'), imageBytes);
+    await settings.getByRole('button', { name: 'Auto wallpaper', exact: true }).waitFor();
     const backgroundSample = settings.getByRole('figure', { name: 'Slide preview', exact: true });
     await backgroundSample.getByText('Sample slide text', { exact: true }).waitFor();
+    await chooseFile(electron, clip);
     await settings.getByRole('button', { name: 'Import wallpapers…' }).click();
     const wallpaper = settings.getByRole('button', { name: 'Test clip', exact: true });
     await wallpaper.click();
@@ -773,6 +950,21 @@ async function workspace() {
     const translationEditor = appearance.locator('xpath=ancestor::section');
     const saveLook = translationEditor.getByRole('button', { name: 'Save translation appearance', exact: true });
     assert.equal(await saveLook.count(), 0);
+    if (process.platform === 'darwin') {
+      const colorControl = translationEditor.getByRole('button', { name: /Slide text color$/ });
+      await colorControl.click();
+      const selectedColor = await electron.evaluate(async ({ BrowserWindow }, { path, color }) => {
+        const native = process.getBuiltinModule('node:module').createRequire(path)(path);
+        const window = BrowserWindow.getAllWindows().find(value => value.webContents.getURL().includes('#settings/'));
+        for (let attempt = 0; attempt < 30; attempt++) {
+          if (native.testBibleColorSheet(window.getNativeWindowHandle(), color)) return true;
+          await new Promise(resolve => setTimeout(resolve, 40));
+        }
+        return false;
+      }, { path: resolve('build/macos-glass.node'), color: '#eeaa77' });
+      assert.equal(selectedColor, true);
+      await saveLook.waitFor();
+    }
     await translationEditor.getByRole('checkbox', { name: 'Italic', exact: true }).check();
     const sampleText = bibleSample.locator('.slide-words');
     await sampleText.waitFor();
@@ -781,6 +973,7 @@ async function workspace() {
     await saveLook.click();
     await saveLook.waitFor({ state: 'detached' });
     assert.equal((await bibleState()).translations.find(bible => bible.id === romanianId).italic, true);
+    if (process.platform === 'darwin') assert.equal((await bibleState()).translations.find(bible => bible.id === romanianId).textColor, '#eeaa77');
     assert.deepEqual((await bibleState()).presentation, beforeBibleEdits.presentation);
     await closeSettings(settings);
     if (availableGlass) await expectNativeGlass(electron, nativePanes.filter(kind => kind !== 'preview'));
@@ -1158,7 +1351,14 @@ async function workspace() {
     await settings.getByText(/Backup created/).waitFor();
     const backup = join(temp, readdirSync(temp).find(name => name.startsWith('Ilumin8 Backup ')));
     assert.equal(existsSync(join(backup, 'workspace.sqlite')), true);
-    assert.equal(readdirSync(join(backup, 'media')).length, 2);
+    const backupDatabase = new DatabaseSync(join(backup, 'workspace.sqlite'), { readOnly: true });
+    try {
+      const assets = backupDatabase.prepare('SELECT value FROM media').all().map(row => JSON.parse(row.value));
+      assert.deepEqual(assets.map(asset => asset.name).sort(), ['Auto wallpaper.png', 'Payment.png', 'Test clip.webm', 'Test clip.webm']);
+      assert.deepEqual(readdirSync(join(backup, 'media')).sort(), assets.map(asset => asset.id + asset.extension).sort());
+    } finally {
+      backupDatabase.close();
+    }
     assert.deepEqual(errors, []);
 
     // Let Ilumin8 write the new workspace pointer and quit, then attach to a fresh process.

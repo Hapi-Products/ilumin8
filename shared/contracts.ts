@@ -16,18 +16,25 @@ export type Slide = {
 export type SongSource = { provider: 'resurse-crestine'; url: string; author: string; copyright: string };
 export type Item = { source?: SongSource; id: string; title: string; kind: Kind; language: string; author: string; tags: string; lowerThirdParts?: boolean; slides: Slide[]; order: string[] };
 export type Entry = { id: string; item: Item; addedBy?: { id: string; firstName: string } };
-export type Schedule = { id: string; name: string; profileId: string; entries: Entry[] };
+export type Schedule = { id: string; name: string; profileId: string; startsAt?: string; entries: Entry[] };
 export type Profile = { id: string; name: string; language: string; theme: Theme; font: Font; transition: Transition; translation?: string; secondary?: string };
 export type TextEffects = { shadow: boolean; outline: boolean };
-export type Settings = {
+export type PresentationBranding = {
+  logoId: string | null; logoStyle: 'church' | 'app' | 'background'; logoShadow: boolean;
+  logoBackgroundId: string | null; paymentImageId: string | null;
+};
+export type Settings = PresentationBranding & {
   showLibrary: boolean; showSchedule: boolean;
-  songTextEffects: TextEffects; scriptureTextEffects: TextEffects;
-  appearance: Appearance; profileId: string; scheduleId: string; displayId: number | null; uiLanguage: 'en' | 'ro'; logoId: string | null;
+  libraryPosition: 'above' | 'below'; libraryTab: 'songs' | 'bible' | 'media'; saveWorkspaceLayout: boolean;
+  songTextEffects: TextEffects; scriptureTextEffects: TextEffects; scriptureChurchName: string;
+  appearance: Appearance; profileId: string; scheduleId: string; displayId: number | null; uiLanguage: 'en' | 'ro';
+  displayLaunch: 'manual' | 'on-live' | 'always'; stopDisplaysAtSongEnd: boolean;
   backgroundId: string | null; backgroundType: 'image' | 'video' | null; shortcuts: boolean; accentColor: string; keyBindings: KeyBindings; presentationRemote: boolean;
-  scripturePicker: ScripturePicker; resurseCrestine: boolean; songSectionHighlight: boolean; songSectionColor: string;
+  scheduleDateFormat: 'compact' | 'long' | 'numeric'; scripturePicker: ScripturePicker; resurseCrestine: boolean; songSectionHighlight: boolean; songSectionColor: string;
+  songInboxUseMarker: boolean; songInboxMarker: string;
 };
 export type Deck = { title: string; entryId?: string; kind?: Kind; lowerThirdParts?: boolean; slides: Slide[]; index: number };
-export type Mode = 'slide' | 'clear' | 'black' | 'logo';
+export type Mode = 'slide' | 'clear' | 'black' | 'logo' | 'payment';
 export type LyricRange = { start: number; count: number };
 export type RepeatPosition = { position: number; count: number };
 export type Presentation = { revision: number; preview: Deck | null; live: Deck | null; mode: Mode; startedAt: number | null; part?: number; lyricRange?: LyricRange };
@@ -38,9 +45,11 @@ export type Audience = Pick<Presentation, 'revision' | 'mode' | 'startedAt'> & {
   songLines?: boolean;
   layout?: OutputLayout;
   logoId: string | null;
+  branding?: PresentationBranding;
+  scriptureChurchName?: string;
   stage?: { title?: string; next?: Slide; currentRepeat?: RepeatPosition; nextRepeat?: RepeatPosition; timerEndAt: number | null; uiLanguage: 'en' | 'ro'; clock?: boolean; nextCue?: boolean };
 };
-export type Action = 'preview' | 'take' | 'next' | 'previous' | 'jump' | 'black' | 'clear' | 'logo' | 'resume' | 'take-preview' | 'return-preview' | 'next-part' | 'previous-part';
+export type Action = 'preview' | 'take' | 'next' | 'previous' | 'jump' | 'black' | 'clear' | 'logo' | 'payment' | 'resume' | 'take-preview' | 'return-preview' | 'next-part' | 'previous-part';
 export type Display = { id: number; label: string; width: number; height: number; primary: boolean; operator: boolean; output: boolean; stage?: boolean; stream?: boolean };
 export type OutputRole = 'audience' | 'stream' | 'stage';
 export type OutputLayout = 'full' | 'lower-third' | 'stacked';

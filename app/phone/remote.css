@@ -94,6 +94,19 @@ main {
 }
 
 #deck { display: grid; gap: .85rem; }
+.live-service { margin-top: .85rem; padding: .75rem 1rem; border: 1px solid var(--line); border-radius: 1rem; background: var(--panel); }
+.live-service summary { cursor: pointer; padding-block: .35rem; }
+.live-service summary span { color: var(--muted); margin-inline-end: .6rem; }
+.live-service strong, .live-service li { overflow-wrap: anywhere; }
+.live-service ol { padding-inline-start: 1.5rem; margin-block: .75rem; }
+.live-service li { padding-block: .25rem; }
+.live-service li div { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+.live-service li button { flex: none; }
+#scripture-form { display: grid; gap: .75rem; border-top: 1px solid var(--line); margin-top: .75rem; padding-top: .75rem; }
+#scripture-form label { display: grid; gap: .25rem; font-size: .875rem; min-width: 0; }
+#scripture-form input, #scripture-form select { width: 100%; min-height: 44px; padding: .45rem; border: 1px solid var(--line); border-radius: .5rem; color: var(--text); background: var(--surface); font: inherit; font-size: 1rem; }
+#scripture-form button { justify-self: start; }
+.scripture-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr)); gap: .5rem; }
 .deck-heading h2 { min-width: 0; overflow-wrap: anywhere; font-size: clamp(1.4rem, 5.8vw, 2.2rem); line-height: 1.16; letter-spacing: -.032em; }
 #slide-count { font-variant-numeric: tabular-nums; white-space: nowrap; }
 

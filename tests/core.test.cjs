@@ -51,6 +51,18 @@ test('new workspaces have customizable Sunday Morning and Sunday Evening default
   assert.deepEqual(store.schedules(custom.id), [customSchedule]);
 });
 
+test('service dates can be set and cleared without changing the schedule entries', t => {
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+  const original = store.getSchedule('sunday');
+  const startsAt = '2026-11-12T20:20:00.000Z';
+  assert.deepEqual(store.setScheduleStart(original.id, startsAt), { ...original, startsAt });
+  assert.equal(store.schedules(original.profileId)[0].startsAt, startsAt);
+  assert.throws(() => store.setScheduleStart(original.id, '2026-11-31T20:20:00.000Z'));
+  assert.equal(store.getSchedule(original.id).startsAt, startsAt);
+  assert.deepEqual(store.setScheduleStart(original.id, null), original);
+});
+
 test('fresh workspaces identify the same sample songs and sections', t => {
   const first = new Store(':memory:');
   const second = new Store(':memory:');
@@ -353,4 +365,41 @@ test('sidebar panels start visible and remember their visibility separately', t 
     assert.equal(reopened.getSettings().showSchedule, false);
     assert.equal(reopened.getSettings().showLibrary, false);
   } finally { reopened.close(); }
+});
+
+test('a payment slide covers the live song and resumes on the same cue', t => {
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+  const paymentImageId = '85f369b4-d55e-4577-b560-3b47b6aebf35';
+  const logoBackgroundId = 'c15b2efc-19a3-41cb-93cf-1cf666bd29ae';
+  assert.equal(store.getSettings().paymentImageId, null);
+  store.setSettings({ paymentImageId, logoBackgroundId, logoStyle: 'background', logoShadow: true });
+  const settings = store.getSettings();
+  assert.deepEqual([settings.paymentImageId, settings.logoBackgroundId, settings.logoStyle, settings.logoShadow],
+    [paymentImageId, logoBackgroundId, 'background', true]);
+
+  const presentation = new Presentation();
+  presentation.command('take', { title: 'Song', kind: 'song', index: 0, slides: [{ label: 'Verse', text: 'Words' }] });
+  const { live, startedAt } = presentation.state;
+  assert.equal(presentation.command('payment').mode, 'payment');
+  assert.equal(presentation.command('resume').mode, 'slide');
+  assert.equal(presentation.state.live, live);
+  assert.equal(presentation.state.startedAt, startedAt);
+});
+
+test('taking a song and advancing past the final cue emit separate output events', () => {
+  const presentation = new Presentation();
+  const events = [];
+  presentation.on('take', () => events.push('take'));
+  presentation.on('song-end', () => events.push('song-end'));
+  presentation.command('take', { title: 'Song', kind: 'song', index: 0, slides: [{ label: '1', text: 'First' }, { label: '2', text: 'Last' }] });
+  presentation.command('next');
+  assert.deepEqual(events, ['take']);
+  assert.equal(presentation.state.live.index, 1);
+  presentation.command('next');
+  assert.deepEqual(events, ['take', 'song-end']);
+  assert.equal(presentation.state.live.index, 1);
+  presentation.command('black');
+  presentation.command('next');
+  assert.deepEqual(events, ['take', 'song-end']);
 });
