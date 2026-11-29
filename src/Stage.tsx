@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, useEffect } from 'react';
 import { LyricLines } from './LyricLines';
-import { brandIcon, mediaUrl, type Audience, type Mode, type OutputLayout, type Slide, type TextEffects, type LyricRange } from './types';
+import { brandIcon, mediaUrl, type Audience, type Mode, type OutputLayout, type PresentationBranding, type Slide, type TextEffects, type LyricRange } from './types';
 
 function fontFamily(font?: string) {
   if (!font || font.toLowerCase() === 'system') return undefined;
@@ -64,8 +64,8 @@ function StageVideo({ id, startedAt, audible, playing }: { id: string; startedAt
     {failed && !audible && <span className="media-error">Video could not play</span>}
   </>;
 }
-export function Stage({ slide, mode = 'slide', logoId, startedAt, audience = false, playing = false, layout = 'full', textEffects, songLines, placeholder }: {
-  slide?: Slide; mode?: Mode; logoId?: string | null; startedAt?: number | null; audience?: boolean; playing?: boolean; layout?: OutputLayout; textEffects?: TextEffects; songLines?: boolean; placeholder?: React.ReactNode;
+export function Stage({ slide, mode = 'slide', logoId, branding, startedAt, audience = false, playing = false, layout = 'full', textEffects, songLines, scriptureChurchName, placeholder }: {
+  slide?: Slide; mode?: Mode; logoId?: string | null; branding?: PresentationBranding; startedAt?: number | null; audience?: boolean; playing?: boolean; layout?: OutputLayout; textEffects?: TextEffects; songLines?: boolean; scriptureChurchName?: string; placeholder?: React.ReactNode;
 }) {
   const customFont = fontFamily(slide?.font);
   const visibility = mode === 'slide' && slide;
@@ -85,7 +85,13 @@ export function Stage({ slide, mode = 'slide', logoId, startedAt, audience = fal
         : <img className="slide-media" src={mediaUrl(slide.mediaId)} alt="" />)}
       {slide.text && <FittedText slide={slide} textEffects={textEffects} songLines={songLines} />}
     </div>}
-    {mode === 'logo' && <img className="stage-logo" src={logoId ? mediaUrl(logoId) : brandIcon} alt="Logo" />}
+    {mode === 'logo' && <>
+      {branding?.logoBackgroundId && <img className="slide-background" src={mediaUrl(branding.logoBackgroundId)} alt="" />}
+      {branding?.logoStyle !== 'background' && <img className={'stage-logo' + (branding?.logoShadow ? ' stage-logo-shadow' : '')}
+        src={branding?.logoStyle !== 'app' && logoId ? mediaUrl(logoId) : brandIcon} alt="Logo" />}
+    </>}
+    {mode === 'payment' && branding?.paymentImageId && <img className="slide-media" src={mediaUrl(branding.paymentImageId)} alt="Payment" />}
+    {visibility && scriptureChurchName && <p className="stage-church-name" dir="auto">{scriptureChurchName}</p>}
     {!slide && (mode === 'clear' || mode === 'slide') && placeholder}
   </div>;
 }
@@ -100,5 +106,5 @@ export function AudienceWindow() {
     window.addEventListener('keydown', close);
     return () => { unsubscribe(); window.removeEventListener('keydown', close); };
   }, []);
-  return <Stage audience playing slide={state?.slide} mode={state?.mode ?? 'clear'} logoId={state?.logoId} startedAt={state?.startedAt} layout={state?.layout} textEffects={state?.textEffects} songLines={state?.songLines} />;
+  return <Stage audience playing slide={state?.slide} mode={state?.mode ?? 'clear'} logoId={state?.logoId} branding={state?.branding} startedAt={state?.startedAt} layout={state?.layout} textEffects={state?.textEffects} songLines={state?.songLines} scriptureChurchName={state?.scriptureChurchName} />;
 }

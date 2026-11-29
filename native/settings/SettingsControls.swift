@@ -12,6 +12,7 @@ private struct SettingsControlLayout: Decodable {
         let symbol: String
         let appearance: String
         let disabled: Bool
+        let hovered: Bool?
         let pressed: Bool
 
         var valid: Bool {
@@ -73,16 +74,15 @@ private struct SettingsGlassControls: View {
     }
 
     private func symbol(_ control: SettingsControlLayout.Control, tint: Color) -> some View {
-        let primary = control.appearance == "primary"
-        let danger = control.appearance == "danger"
-        let accent = danger ? Color(nsColor: .systemRed) : tint
-        let glass: Glass = primary ? .regular.tint(accent.opacity(0.33)) : .regular
+        let glass: Glass = control.appearance == "primary" ? .regular.tint(tint.opacity(0.33)) : .regular
+        let glyph: Color = control.appearance == "danger" ? Color(nsColor: .systemRed) : .primary
+        let feedback = control.disabled ? 0 : control.pressed ? 0.14 : control.hovered == true ? 0.07 : 0
         return Image(systemName: control.symbol)
             .font(.system(size: 14, weight: .medium))
-            .foregroundStyle(tint)
+            .foregroundStyle(glyph)
             .opacity(control.disabled ? 0.42 : 1)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(control.pressed ? Color.primary.opacity(0.12) : .clear, in: Capsule())
+            .background(Color.primary.opacity(feedback), in: Capsule())
             .glassEffect(glass, in: .capsule)
     }
 }

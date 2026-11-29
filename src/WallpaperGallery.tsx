@@ -24,9 +24,11 @@ export function WallpaperGallery({ selected, select, inherit = false, folderTool
   const [message, setMessage] = useState('');
   useEffect(() => {
     let current = true;
-    void call<Media[]>('wallpapers').then(value => { if (current) setAssets(value); })
+    const load = () => void call<Media[]>('wallpapers').then(value => { if (current) setAssets(value); })
       .catch(problem => { if (current) setError(problem.message); });
-    return () => { current = false; };
+    const unsubscribe = window.ilumin8?.on(event => { if (event.type === 'wallpaper-list') load(); });
+    load();
+    return () => { current = false; unsubscribe?.(); };
   }, []);
   async function run(action: () => Promise<void>) {
     setPending(true);
@@ -36,8 +38,8 @@ export function WallpaperGallery({ selected, select, inherit = false, folderTool
     catch (problem) { setError((problem as Error).message); }
     finally { setPending(false); }
   }
-  async function add(method: 'pickWallpapers' | 'scanWallpaperFolder') {
-    const result = await call<ImportResult | null>(method);
+  async function add() {
+    const result = await call<ImportResult | null>('pickWallpapers');
     if (!result) return;
     setAssets(result.assets);
     if (result.problems.length) setError(result.problems.map(problem => problem.name + ' · ' + problem.message).join('\n'));
@@ -62,10 +64,9 @@ export function WallpaperGallery({ selected, select, inherit = false, folderTool
     </div>
     <div className="button-line">
       {folderTools ? <>
-        <SettingsAction name="ImagePlus" label={t('Import wallpapers…')} disabled={pending} onClick={() => void run(() => add('pickWallpapers'))} />
+        <SettingsAction name="ImagePlus" label={t('Import wallpapers…')} disabled={pending} onClick={() => void run(add)} />
         <SettingsAction name="FolderOpen" label={t('Open Wallpapers folder')} disabled={pending} onClick={() => void run(() => call('openWallpaperFolder'))} />
-        <SettingsAction name="ArrowDown" symbol="tray.and.arrow.down" label={t('Import from folder')} disabled={pending} onClick={() => void run(() => add('scanWallpaperFolder'))} />
-      </> : <button type="button" className="button" disabled={pending} onClick={() => void run(() => add('pickWallpapers'))}>{t('Import wallpapers…')}</button>}
+      </> : <button type="button" className="button" disabled={pending} onClick={() => void run(add)}>{t('Import wallpapers…')}</button>}
     </div>
     {error && <p role="alert" className="form-error wallpaper-error">{error}</p>}
     {message && <p role="status" className="muted">{message}</p>}

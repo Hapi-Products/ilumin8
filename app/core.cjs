@@ -44,7 +44,11 @@ const item = z.object({
   }
 });
 const entry = z.object({ id: id.default(randomUUID), item, addedBy: z.object({ id, firstName: line }).optional() });
-const schedule = z.object({ id: id.default(randomUUID), name: line, profileId: id, entries: z.array(entry).max(150) })
+const serviceStart = z.iso.datetime().refine(value => {
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) && date.toISOString() === value;
+}, 'Choose a valid service date and time.');
+const schedule = z.object({ id: id.default(randomUUID), name: line, profileId: id, startsAt: serviceStart.optional(), entries: z.array(entry).max(150) })
   .refine(value => new Set(value.entries.map(e => e.id)).size === value.entries.length, 'Schedule entry IDs must be unique.');
 const profile = z.object({
   id: id.default(randomUUID), name: line, language: line, theme: z.enum(themes).default('Dusk'),
@@ -60,18 +64,29 @@ const eveningSchedule = { id: 'sunday-evening', name: eveningService.name, profi
 const textEffects = z.object({ shadow: z.boolean(), outline: z.boolean() }).default({ shadow: false, outline: false });
 const settings = z.object({
   showLibrary: z.boolean().default(true), showSchedule: z.boolean().default(true),
+  libraryPosition: z.enum(['above', 'below']).default('below'),
+  libraryTab: z.enum(['songs', 'bible', 'media']).default('songs'),
+  saveWorkspaceLayout: z.boolean().default(true),
   songTextEffects: textEffects, scriptureTextEffects: textEffects,
+  scriptureChurchName: z.string().trim().max(100).default(''),
   appearance: z.enum(['system', 'light', 'dark']).default('system'), profileId: id.default(morningService.id),
   scheduleId: id.default(morningSchedule.id), displayId: z.number().int().nullable().default(null),
   uiLanguage: z.enum(['en', 'ro']).default('en'), logoId: z.uuid().nullable().default(null),
+  logoStyle: z.enum(['church', 'app', 'background']).default('church'), logoShadow: z.boolean().default(false),
+  logoBackgroundId: z.uuid().nullable().default(null), paymentImageId: z.uuid().nullable().default(null),
   backgroundId: z.uuid().nullable().default(null), backgroundType: z.enum(['image', 'video']).nullable().default(null),
   shortcuts: z.boolean().default(false),
   accentColor: z.union([textColor, z.literal('')]).default(''),
   keyBindings: z.partialRecord(z.enum(['previewPrevious', 'previewNext', 'livePrevious', 'liveNext', 'goLive', 'toggleOutput', 'clearOutput', 'blackOutput']),
     z.string().regex(/^(?:Control\+)?(?:Alt\+)?(?:Shift\+)?(?:Meta\+)?[A-Za-z0-9]{1,32}$/).refine(value => !value.endsWith('Escape')).nullable()).default({}),
   presentationRemote: z.boolean().default(false),
+  displayLaunch: z.enum(['manual', 'on-live', 'always']).default('manual'),
+  stopDisplaysAtSongEnd: z.boolean().default(false),
+  scheduleDateFormat: z.enum(['compact', 'long', 'numeric']).default('compact'),
   scripturePicker: z.enum(['columns', 'dropdowns']).default('dropdowns'),
   resurseCrestine: z.boolean().default(true),
+  songInboxUseMarker: z.boolean().default(false),
+  songInboxMarker: z.string().trim().min(1).max(32).regex(/^[^\p{C}]+$/u).default('NV'),
   songSectionHighlight: z.boolean().default(true),
   songSectionColor: textColor.default('#eab54b')
 });
@@ -215,6 +230,7 @@ class Presentation extends EventEmitter {
             else part = (lyricParts(live, index)?.length ?? 1) - 1;
           }
         }
+        if (index >= live.slides.length && forward && state.mode === 'slide' && live.kind === 'song') this.emit('song-end');
         if (index < 0 || index >= live.slides.length || (index === live.index && part === state.part)) return state;
         change = index === live.index ? { part } : { live: { ...live, index }, part, startedAt: Date.now() };
         break;
@@ -223,7 +239,7 @@ class Presentation extends EventEmitter {
         if (state.mode === 'clear' && !state.live) return state;
         this.#liveSource = null;
         change = { mode: 'clear', live: null, startedAt: null, part: 0 }; break;
-      case 'black': case 'logo':
+      case 'black': case 'logo': case 'payment':
         if (state.mode === action) return state;
         change = { mode: action }; break;
       case 'resume': {
@@ -233,7 +249,9 @@ class Presentation extends EventEmitter {
       }
       default: throw new Error('Unknown presentation command.');
     }
-    return this.#update(change);
+    const result = this.#update(change);
+    if (action === 'take' || action === 'take-preview') this.emit('take');
+    return result;
   }
 }
 
@@ -398,9 +416,19 @@ class Store {
   getSchedule(key) { return this.records('SELECT value FROM schedules WHERE id = ?', id.parse(key))[0]; }
   saveSchedule(data) {
     const value = schedule.parse(data);
+    if (data.id && !Object.hasOwn(data, 'startsAt')) {
+      const start = this.getSchedule(data.id)?.startsAt;
+      if (start) value.startsAt = start;
+    }
+    if (value.startsAt === undefined) delete value.startsAt;
     if (!this.profiles().some(candidate => candidate.id === value.profileId)) throw new Error('Choose an existing service profile.');
     this.db.prepare('INSERT INTO schedules VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET profile = excluded.profile, value = excluded.value').run(value.id, value.profileId, JSON.stringify(value));
     return value;
+  }
+  setScheduleStart(key, startsAt) {
+    const current = this.getSchedule(key);
+    if (!current) throw new Error('Choose an existing schedule.');
+    return this.saveSchedule({ ...current, startsAt: startsAt === null ? undefined : serviceStart.parse(startsAt) });
   }
   deleteSchedule(key) { this.db.prepare('DELETE FROM schedules WHERE id = ?').run(id.parse(key)); }
   translations() { return this.records('SELECT value FROM translations ORDER BY rowid'); }
@@ -555,4 +583,4 @@ function importXml(xml, language) {
   return { title: title || 'Imported Bible', description, copyright, books, language: line.parse(language), verses };
 }
 
-module.exports = { lyricParts, Store, Presentation, importVerseView, importXml, normalize, themes, validateItem: data => item.parse(data) };
+module.exports = { lyricParts, Store, Presentation, importVerseView, importXml, normalize, themes, validateItem: data => item.parse(data), validateSettings: data => settings.parse(data) };

@@ -19,7 +19,7 @@ const nameField = z.string().trim().min(1).max(80);
 const participantTicket = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 const profileFields = z.object({ firstName: nameField, lastInitial: z.string().trim().max(8), photoVersion: hashId.nullable() });
 const participantFields = z.object({
-  id: sourceId, firstName: nameField, avatar: z.string().max(1_398_132)
+  id: sourceId, firstName: nameField, canAddScripture: z.boolean().optional(), mixer: z.boolean().optional(), avatar: z.string().max(1_398_132)
     .regex(/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/).optional()
 });
 const statusFields = sourceFields.extend({ paired: z.boolean(), url: z.string().optional(), expiresAt: z.number().int().optional() });

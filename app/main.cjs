@@ -4,14 +4,18 @@ const { promisify } = require('node:util');
 const { EventEmitter } = require('node:events');
 const { randomUUID } = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
-const { closeSync, createReadStream, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } = require('node:fs');
+const { closeSync, createReadStream, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, watch, writeFileSync } = require('node:fs');
 const { copyFile, mkdir, realpath } = require('node:fs/promises');
 const { basename, dirname, extname, join, resolve } = require('node:path');
 const { Readable } = require('node:stream');
 const { toDataURL } = require('qrcode');
-const { Store, Presentation, importVerseView, importXml, lyricParts } = require('./core.cjs');
+const { Store, Presentation, importVerseView, importXml, lyricParts, validateSettings } = require('./core.cjs');
+const { formatScheduleDate } = require('./schedule-date.mjs');
 const { followCues } = require('./song-order.mjs');
 const { SongFolder } = require('./song-folder.cjs');
+const { SongInbox } = require('./song-inbox.cjs');
+const { parseSongFile, readSongFile, songExtensions } = require('./song-import.cjs');
+const { Notification } = require('electron');
 const resurseCrestine = require('./resurse-crestine.cjs');
 const { songFolderChoices, songsDirectory } = require('./song-locations.cjs');
 const { wallpaperFolder, wallpaperPaths, wallpaperKey, withDefaultBackground } = require('./backgrounds.cjs');
@@ -41,26 +45,60 @@ const bundleLimit = 96 * 1024 * 1024;
 const scheduleFileLimit = 150 * 1024 * 1024;
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 let systemAccent;
-let operator, libraryPopup, outputWindows, stageTimerEndAt = null, store, api, dataRoot, mediaRoot, pointer, apiUpdate = Promise.resolve();
+let operator, outputWindows, stageTimerEndAt = null, store, api, dataRoot, mediaRoot, pointer, apiUpdate = Promise.resolve();
 let songFolder, songFolderCheck, songFolderTimer, songFolderError;
+let songInbox, songInboxCheck, songInboxTimer, songInboxNotice, pendingInboxSong;
+const songInboxNotifications = new Set();
 let songFolderConfiguration = Promise.resolve();
 let updates, stati, statiTimer;
 let preferencesWindow, preferencesNativeSidebar = false, quitting = false;
 let recentBibleReferences = [];
 let preferencesPanel = 'appearance';
+const libraryPopups = new Map();
+const nativeLibraryPopups = new WeakSet();
+const libraryPopupsHiddenForModal = new Set();
+const workspaceLayoutKeys = ['showLibrary', 'showSchedule', 'libraryPosition', 'libraryTab'];
+let temporaryWorkspaceLayout;
+let currentWorkspaceOwner = 'local';
+
+function settingsForWorkspace() {
+  const settings = store.getSettings();
+  const saved = settings.saveWorkspaceLayout ? store.readSetting('workspace-layout:' + currentWorkspaceOwner) : temporaryWorkspaceLayout;
+  return { ...settings, ...saved };
+}
+
+function workspaceLayoutFrom(settings) {
+  return Object.fromEntries(workspaceLayoutKeys.map(key => [key, settings[key]]));
+}
+
+function saveWorkspaceLayout(settings) {
+  if (settings.saveWorkspaceLayout) {
+    store.writeSetting('workspace-layout:' + currentWorkspaceOwner, workspaceLayoutFrom(settings));
+  }
+}
+
+function syncWorkspaceControls(settings) {
+  for (const [panel, key] of [['library', 'showLibrary'], ['schedule', 'showSchedule']]) {
+    const item = Menu.getApplicationMenu()?.getMenuItemById('workspace-' + panel);
+    if (item) item.checked = settings[key];
+  }
+  if (!settings.showLibrary) for (const popup of libraryPopups.values()) popup.close();
+  updateToolbar();
+}
 const onWindows = process.platform === 'win32';
 const settingsPanels = new Set(['appearance', 'profiles', 'bible', 'library', 'displays', 'backgrounds', 'features', 'shortcuts', 'api', 'backup', 'updates']);
-const settingsEvents = new Set(['appearance', 'system-accent', 'configuration', 'profiles', 'translations', 'library', 'song-folder', 'displays', 'app-update', 'stati', 'phone-participants', 'stage-timer']);
+const settingsEvents = new Set(['appearance', 'system-accent', 'configuration', 'profiles', 'translations', 'library', 'song-folder', 'song-inbox', 'schedules', 'displays', 'app-update', 'stati', 'phone-participants', 'stage-timer', 'wallpaper-list']);
 const settingsActions = new Set([
-  'bootstrap', 'closePreferences', 'preferencesLocation', 'settingsSidebar', 'settingsControls', 'systemFonts', 'setSettings', 'saveProfile', 'deleteProfile',
-  'pickMedia', 'importBible', 'removeBible', 'setBibleProjectCopyright', 'setBibleTextColor', 'setBibleStyle', 'bibleSample', 'libraryInfo', 'openLibraryFolder',
+  'bootstrap', 'closePreferences', 'preferencesLocation', 'settingsSidebar', 'settingsControls', 'systemFonts', 'schedules', 'setScheduleStart', 'setSettings', 'saveProfile', 'deleteProfile',
+  'pickMedia', 'pickBibleColor', 'importBible', 'removeBible', 'setBibleProjectCopyright', 'setBibleTextColor', 'setBibleStyle', 'bibleSample', 'libraryInfo', 'openLibraryFolder',
   'songFolderStatus', 'connectSongFolder', 'disconnectSongFolder', 'checkSongFolder', 'openSongFolder',
+  'songInboxStatus', 'connectSongInbox', 'disconnectSongInbox', 'openSongInbox', 'checkSongInbox',
   'displays', 'outputConfiguration', 'openOutput', 'closeOutput', 'identifyDisplay', 'setStageTimer', 'saveOutputConfiguration',
   'wallpapers', 'pickWallpapers', 'scanWallpaperFolder', 'openWallpaperFolder',
   'apiStatus', 'apiStart', 'apiInvite', 'apiRevoke', 'tlsFile', 'phoneStatus', 'startPhoneNetwork',
   'phoneInvite', 'phoneApprove', 'phoneDecline', 'phoneDisconnect', 'phoneSetAccess',
-  'statiStatus', 'statiPair', 'statiOpenPairing', 'statiConfigure', 'statiSync', 'statiDisconnect', 'backup', 'restore', 'updateStatus',
-  'checkForUpdates', 'installUpdate', 'copy'
+  'statiStatus', 'statiPair', 'statiOpenPairing', 'statiManageAccount', 'statiDownloads', 'statiConfigure', 'statiSync', 'statiDisconnect', 'backup', 'restore', 'updateStatus',
+  'checkForUpdates', 'installUpdate', 'launchAtLogin', 'setLaunchAtLogin', 'copy'
 ]);
 
 function sendTo(window, event) {
@@ -76,14 +114,15 @@ const defaultLayout = role => role === 'stream' ? 'lower-third' : 'full';
 
 function getOutput(role, configuredLayout) {
   const { revision, live, mode, startedAt, part, lyricRange } = presentation.state;
-  const { logoId, uiLanguage, songTextEffects, scriptureTextEffects } = store.getSettings();
+  const { logoId, logoStyle, logoShadow, logoBackgroundId, paymentImageId, uiLanguage, songTextEffects, scriptureTextEffects, scriptureChurchName } = store.getSettings();
+  const branding = { logoId, logoStyle, logoShadow, logoBackgroundId, paymentImageId };
   const textEffects = live?.kind === 'song' ? songTextEffects : live?.kind === 'scripture' ? scriptureTextEffects : undefined;
   const layout = configuredLayout ?? defaultLayout(role);
   let slide = live?.slides[live.index];
   const parts = role !== 'stage' && layout === 'lower-third' && slide ? lyricParts(live, live.index) : null;
   if (parts) slide = { ...slide, text: parts[part] ?? parts[0] };
-  const output = { revision, slide, mode, startedAt, logoId, layout, textEffects,
-    songLines: !!parts, lyricRange: role === 'stage' ? lyricRange : undefined };
+  const output = { revision, slide, mode, startedAt, logoId, branding, layout, textEffects,
+    songLines: !!parts, scriptureChurchName: live?.kind === 'scripture' ? scriptureChurchName : undefined, lyricRange: role === 'stage' ? lyricRange : undefined };
   if (role === 'stage') {
     const cues = followCues(live);
     const stage = outputConfiguration().stage;
@@ -149,8 +188,16 @@ function attachMacGlass(window) {
   try {
     return loadMacGlass().attach(window.getNativeWindowHandle(), panel => {
       if (panel === 'toggle-output') void toggleOutputs().catch(error => send({ type: 'operator-error', message: error.message }));
-      else if (panel === 'wallpapers') send({ type: panel });
-      else showPreferences(panel === 'displays' ? 'displays' : undefined);
+      else if (panel === 'new-library-song' || panel === 'new-library-item') {
+        window.focus();
+        send({ type: panel });
+      } else if (panel === 'wallpapers' || panel === 'save-workspace-layout') send({ type: panel });
+      else if (panel === 'toggle-library' || panel === 'toggle-schedule') {
+        try { actions.toggleSidebar(panel.slice(7)); }
+        catch (error) { send({ type: 'operator-error', message: error.message }); }
+      } else if (panel === 'toggle-payment') {
+        if (store.getSettings().paymentImageId) presentation.command(presentation.state.mode === 'payment' ? 'resume' : 'payment');
+      } else showPreferences(panel === 'displays' ? 'displays' : undefined);
     }, store.getSettings().uiLanguage === 'ro');
   } catch (error) {
     console.warn('Could not load the native macOS toolbar.', error.message);
@@ -250,6 +297,8 @@ function refreshSystemAccent() {
   } catch {}
   if (systemAccent !== accent) {
     systemAccent = accent;
+    updateToolbar();
+    if (latestGlassLayout) layoutGlass(latestGlassLayout);
     send({ type: 'system-accent', accent });
   }
 }
@@ -257,6 +306,44 @@ function refreshSystemAccent() {
 function workspaceBackground() {
   if (onWindows) return nativeTheme.shouldUseDarkColors ? '#202020' : '#f3f3f3';
   return nativeTheme.shouldUseDarkColors ? '#161615' : '#faf9f6';
+}
+
+function attachLibraryToolbar(window, tab, language) {
+  if (!operatorGlass || !macGlass.attachLibraryToolbar) return false;
+  try {
+    return macGlass.attachLibraryToolbar(window.getNativeWindowHandle(), operator.getNativeWindowHandle(), tab, language === 'ro');
+  } catch (error) {
+    console.warn('Could not load the native Library toolbar.', error.message);
+    return false;
+  }
+}
+
+function dockLibraryOnDrop(window, parent) {
+  let movedAway = false;
+  let pendingDock;
+  function overlap() {
+    const popup = window.getBounds();
+    const bounds = parent.getBounds();
+    const width = Math.max(0, Math.min(popup.x + popup.width, bounds.x + bounds.width) - Math.max(popup.x, bounds.x));
+    const height = Math.max(0, Math.min(popup.y + popup.height, bounds.y + bounds.height) - Math.max(popup.y, bounds.y));
+    return width * height / (popup.width * popup.height);
+  }
+  function dockAfterDrop() {
+    if (!window.isVisible() || parent.isDestroyed() || overlap() < 0.9) return;
+    // AppKit can pause its move events while the window is still being held.
+    if (macGlass?.libraryPointerDown?.()) pendingDock = setTimeout(dockAfterDrop, 120);
+    else window.close();
+  }
+  window.on('moved', () => {
+    clearTimeout(pendingDock);
+    if (parent.isDestroyed()) return;
+    const fraction = overlap();
+    if (fraction < 0.5) movedAway = true;
+    if (!movedAway || fraction < 0.9) return;
+    if (process.platform === 'darwin') pendingDock = setTimeout(dockAfterDrop, 120);
+    else window.close();
+  });
+  window.once('closed', () => clearTimeout(pendingDock));
 }
 
 function createOperator() {
@@ -270,7 +357,8 @@ function createOperator() {
   });
   secure(operator);
   operator.webContents.setWindowOpenHandler(({ url, frameName }) => {
-    if (url !== 'about:blank' || frameName !== 'ilumin8-content-library' || libraryPopup || !store.getSettings().showLibrary) {
+    const tab = /^ilumin8-library-(songs|bible|media)$/.exec(frameName)?.[1];
+    if (url !== 'about:blank' || !tab || libraryPopups.has(tab) || !settingsForWorkspace().showLibrary) {
       return { action: 'deny' };
     }
     return { action: 'allow', overrideBrowserWindowOptions: {
@@ -278,12 +366,21 @@ function createOperator() {
       fullscreenable: false, backgroundColor: workspaceBackground()
     } };
   });
-  operator.webContents.on('did-create-window', window => {
-    libraryPopup = window;
+  operator.webContents.on('did-create-window', (window, { frameName }) => {
+    const tab = frameName.slice('ilumin8-library-'.length);
+    libraryPopups.set(tab, window);
     secure(window);
-    window.on('closed', () => { libraryPopup = null; send({ type: 'library-docked' }); });
+    if (attachLibraryToolbar(window, tab, settingsForWorkspace().uiLanguage)) nativeLibraryPopups.add(window);
+    window.on('minimize', () => window.close());
+    // A new floating window may overlap the workspace. A drop docks it once it has been moved away and back.
+    dockLibraryOnDrop(window, operator);
+    window.on('closed', () => {
+      libraryPopups.delete(tab);
+      libraryPopupsHiddenForModal.delete(window);
+      send({ type: 'library-docked', tab });
+    });
   });
-  operator.on('enter-full-screen', () => libraryPopup?.close());
+  operator.on('enter-full-screen', () => { for (const popup of libraryPopups.values()) popup.close(); });
   operatorGlass = attachMacGlass(operator);
   updateToolbar();
   if (glassSupported && macGlass) {
@@ -295,9 +392,23 @@ function createOperator() {
     }
   }
   if (!workspaceGlass) operator.setBackgroundColor(background);
-  operator.once('ready-to-show', () => operator?.show());
-  operator.on('move', () => { outputWindows.syncBounds(); send({ type: 'displays' }); });
-  operator.on('focus', () => { void checkSongFolder(); });
+  operator.once('ready-to-show', () => {
+    operator?.show();
+    if (store.getSettings().displayLaunch === 'always') void startSavedOutputs();
+  });
+  let previousDisplay = operatorDisplay();
+  operator.on('move', () => {
+    const display = operatorDisplay();
+    if (display === previousDisplay) return;
+    previousDisplay = display;
+    outputWindows.syncBounds();
+    send({ type: 'displays' });
+  });
+  operator.on('focus', () => {
+    void checkSongFolder();
+    if (!wallpaperWatcher) void watchWallpaperFolder().catch(() => {});
+    void offerUpdate();
+  });
   operator.on('closed', () => {
     operator = null;
     operatorGlass = false;
@@ -320,14 +431,42 @@ function outputConfiguration() {
 function updateToolbar() {
   if (operatorGlass && operator && !operator.isDestroyed()) {
     const { live, mode } = presentation.state;
+    const settings = settingsForWorkspace();
     macGlass.updateToolbar?.(operator.getNativeWindowHandle(), outputWindows?.size > 0,
-      mode === 'slide' && live?.kind === 'song');
+      mode === 'slide' && live?.kind === 'song', settings.showLibrary, settings.showSchedule,
+      settings.saveWorkspaceLayout, Boolean(settings.paymentImageId), mode === 'payment', settings.accentColor || systemAccent || '');
   }
+}
+
+let offeredUpdateVersion;
+async function offerUpdate() {
+  const status = updates?.snapshot();
+  if (quitting || status?.phase !== 'ready' || status.nextVersion === offeredUpdateVersion ||
+      !operator?.isFocused() || outputWindows?.size || outputWindows?.pending) return;
+  offeredUpdateVersion = status.nextVersion;
+  const romanian = store.getSettings().uiLanguage === 'ro';
+  try {
+    const { response } = await dialog.showMessageBox(operator, {
+      type: 'info', title: 'Ilumin8',
+      message: romanian ? 'Actualizarea Ilumin8 este gata.' : 'An Ilumin8 update is ready.',
+      detail: romanian ? 'Repornește pentru a instala versiunea ' + status.nextVersion + '.' :
+        'Restart to install version ' + status.nextVersion + '.',
+      buttons: romanian ? ['Mai târziu', 'Repornește și actualizează'] : ['Later', 'Restart and update'],
+      defaultId: 0, cancelId: 0
+    });
+    if (response === 1 && !quitting) updates.install();
+  } catch (error) { send({ type: 'operator-error', message: error.message }); }
+}
+
+function launchAtLogin() {
+  if (!app.isPackaged || !['darwin', 'win32'].includes(process.platform)) return null;
+  return app.getLoginItemSettings().openAtLogin;
 }
 
 function outputChanged() {
   updateToolbar();
   notify('displays', 'displays:read');
+  void offerUpdate();
 }
 
 function persistRoutes(routes) {
@@ -365,11 +504,26 @@ async function identifyDisplay({ id, role } = {}) {
   await outputWindows.identify(id, { name: display.label, role, lang: store.getSettings().uiLanguage });
 }
 
+function connectedOutputRoutes() {
+  const usable = new Set(displayList().filter(display => !display.operator).map(display => display.id));
+  return outputConfiguration().routes.filter(route => usable.has(route.id));
+}
+
+async function startSavedOutputs() {
+  if (quitting || !operator || outputWindows.size || outputWindows.pending || updates.snapshot().phase === 'installing') return;
+  const routes = connectedOutputRoutes();
+  if (routes.length) {
+    try { await outputWindows.apply(routes); }
+    catch (error) {
+      if (error.message !== 'Display setup was cancelled.') send({ type: 'operator-error', message: error.message });
+    }
+  }
+}
+
 async function toggleOutputs() {
   if (outputWindows.size || outputWindows.pending) return closeOutput();
   if (updates.snapshot().phase === 'installing') throw new Error('Ilumin8 is restarting to install an update.');
-  const usable = new Set(displayList().filter(display => !display.operator).map(display => display.id));
-  const routes = outputConfiguration().routes.filter(route => usable.has(route.id));
+  const routes = connectedOutputRoutes();
   if (!routes.length) {
     if (!showPreferences('displays')) send({ type: 'display-settings' });
     return displayList();
@@ -422,6 +576,23 @@ async function addMedia(path, metadata = {}) {
 const wallpaperExtensions = Object.keys(mime).map(extension => extension.slice(1));
 const wallpapersDirectory = () => join(dataRoot, 'Wallpapers');
 let wallpaperBatch = Promise.resolve();
+let wallpaperWatcher, wallpaperWatchTimer;
+
+async function scanWallpaperFolder() {
+  return importWallpaperPaths(await wallpaperPaths(wallpapersDirectory(),
+    name => Object.hasOwn(mime, extname(name).toLowerCase())));
+}
+
+async function watchWallpaperFolder() {
+  const folder = await wallpaperFolder(wallpapersDirectory());
+  if (quitting || wallpaperWatcher) return;
+  wallpaperWatcher = watch(folder, { persistent: false }, () => {
+    clearTimeout(wallpaperWatchTimer);
+    wallpaperWatchTimer = setTimeout(() => void scanWallpaperFolder().catch(() => {}), 750);
+  });
+  wallpaperWatcher.on('error', () => { wallpaperWatcher?.close(); wallpaperWatcher = undefined; });
+  await scanWallpaperFolder();
+}
 
 function wallpapers() {
   return store.allMedia().filter(asset => asset.wallpaperKey).sort((first, second) => first.name.localeCompare(second.name));
@@ -442,6 +613,7 @@ function importWallpaperPaths(paths) {
         imported++;
       } catch (error) { problems.push({ name: basename(path), message: error.message }); }
     }
+    if (imported) send({ type: 'wallpaper-list' });
     return { assets: wallpapers(), imported, problems };
   });
   wallpaperBatch = next.catch(() => {});
@@ -484,24 +656,6 @@ function decodeBibleXml(data) {
   if (data[0] === 0xfe && data[1] === 0xff) return new TextDecoder('utf-16be', { fatal: true }).decode(data);
   const encoding = /encoding=["']([a-z0-9_-]+)["']/i.exec(data.subarray(0, 240).toString('ascii'))?.[1] ?? 'utf-8';
   return new TextDecoder(encoding, { fatal: true }).decode(data);
-}
-
-function importSongText(source, filename, language) {
-  const sections = [];
-  let label = 'Verse 1';
-  let lines = [];
-  function flush() {
-    if (lines.some(line => line.trim())) sections.push({ label, text: lines.join('\n').trim() });
-    lines = [];
-  }
-  for (const line of source.replace(/^\uFEFF/, '').split(/\r?\n/)) {
-    const header = /^\s*\[(.+)]\s*$/.exec(line) ??
-      /^\s*((?:verse|chorus|bridge|refrain|strof[ăa]|refren|punte)(?:\s+\d+)?)\s*:?\s*$/iu.exec(line);
-    if (header) { flush(); label = header[1]; }
-    else lines.push(line);
-  }
-  flush();
-  return { title: basename(filename, '.txt'), kind: 'song', language, slides: sections };
 }
 
 function mediaReferences(schedule) {
@@ -588,7 +742,7 @@ async function createBackup(_data, window) {
     store.db.prepare('VACUUM INTO ?').run(database);
     const copy = new DatabaseSync(database);
     try {
-      copy.exec("DELETE FROM devices; DELETE FROM settings WHERE key IN ('song-folder', 'song-folder-connection', 'api-network-config'); VACUUM");
+      copy.exec("DELETE FROM devices; DELETE FROM settings WHERE key IN ('song-folder', 'song-folder-connection', 'api-network-config', 'song-inbox'); VACUUM");
     } finally { copy.close(); }
     await copyAssets(mediaRoot, join(temporary, 'media'), store.allMedia());
     writeFileSync(join(temporary, 'manifest.json'), JSON.stringify({ format: 'ilumin8-workspace', version: 1, createdAt: new Date().toISOString() }, null, 2));
@@ -627,7 +781,7 @@ async function restoreBackup(_data, window) {
         if (!tables.some(table => table.name === name && table.type === 'table')) throw new Error('Backup is missing required data.');
       }
       await copyAssets(join(source, 'media'), join(target, 'media'), restored.prepare('SELECT value FROM media').all().map(row => JSON.parse(row.value)));
-      restored.exec("DELETE FROM devices; DELETE FROM settings WHERE key IN ('song-folder', 'song-folder-connection', 'api-network-config')");
+      restored.exec("DELETE FROM devices; DELETE FROM settings WHERE key IN ('song-folder', 'song-folder-connection', 'api-network-config', 'song-inbox')");
     } finally { restored.close(); }
     const staged = new Store(database);
     try { staged.verifyRestorable(); }
@@ -661,7 +815,9 @@ function layoutGlass(layout) {
     throw new Error('Invalid workspace control layout.');
   }
   latestGlassLayout = { width, height, panels, controls };
-  macGlass.layoutWorkspace(operator.getNativeWindowHandle(), latestGlassLayout, nativeTheme.shouldUseDarkColors);
+  macGlass.layoutWorkspace(operator.getNativeWindowHandle(),
+    { ...latestGlassLayout, accent: store.getSettings().accentColor || systemAccent || '' },
+    nativeTheme.shouldUseDarkColors);
 }
 
 function songFolderStatus() {
@@ -760,6 +916,47 @@ function syncSongsSaved(items) {
   }
 }
 
+function songInboxStatus() { return { ...songInbox.status(), notice: songInboxNotice }; }
+
+function announceSongImport(result) {
+  const item = result.imported.at(-1);
+  syncSongsSaved(result.imported);
+  if (item) notify('library', 'library:read');
+  const details = [result.imported.length && `${result.imported.length} imported`, result.replaced && `${result.replaced} replaced`,
+    result.skipped && `${result.skipped} without the marker`, result.incompatible && `${result.incompatible} in Incompatible Files`].filter(Boolean);
+  if (!details.length) return;
+  songInboxNotice = details.join(' · ');
+  send({ type: 'song-inbox' });
+  if (!Notification.isSupported()) return;
+  const notification = new Notification({ title: item?.title ?? 'Ilumin8 Song Import', body: songInboxNotice });
+  songInboxNotifications.add(notification);
+  notification.on('close', () => songInboxNotifications.delete(notification));
+  notification.on('failed', () => songInboxNotifications.delete(notification));
+  if (item) notification.on('click', () => {
+    songInboxNotifications.delete(notification);
+    pendingInboxSong = item.id;
+    if (!operator) createOperator();
+    if (operator.isMinimized()) operator.restore();
+    operator.show();
+    operator.focus();
+    send({ type: 'open-inbox-song' });
+  });
+  notification.show();
+}
+
+function checkSongInbox() {
+  if (!songInbox.status().folder) return Promise.resolve(songInboxStatus());
+  if (!songInboxCheck) {
+    const settings = store.getSettings();
+    const language = store.profiles().find(profile => profile.id === settings.profileId)?.language ?? 'en';
+    songInboxCheck = songInbox.scan(language, settings.songInboxUseMarker ? settings.songInboxMarker : '').then(result => {
+      announceSongImport(result);
+      return songInboxStatus();
+    }).finally(() => { songInboxCheck = null; });
+  }
+  return songInboxCheck;
+}
+
 function createStatiConnection() {
   const secret = join(dataRoot, 'stati-device.enc');
   const temporary = secret + '.part';
@@ -789,7 +986,17 @@ function createStatiConnection() {
       } finally { rmSync(temporary, { force: true }); }
     },
     clearSecret: () => rmSync(secret, { force: true }),
-    changed: status => send({ type: 'stati', status }),
+    changed: status => {
+      const owner = stati?.stationId ?? 'local';
+      if (owner !== currentWorkspaceOwner) {
+        currentWorkspaceOwner = owner;
+        temporaryWorkspaceLayout = undefined;
+        const settings = settingsForWorkspace();
+        syncWorkspaceControls(settings);
+        send({ type: 'configuration', settings });
+      }
+      send({ type: 'stati', status });
+    },
     onImported: songs => {
       syncSongsSaved(songs);
       notify('library', 'library:read');
@@ -821,6 +1028,22 @@ function phoneStatus() {
 }
 
 const actions = {
+  libraryToolbar: tab => nativeLibraryPopups.has(libraryPopups.get(tab)),
+  setLibraryModalVisible: visible => {
+    if (process.platform !== 'darwin') return;
+    if (visible === true) {
+      for (const popup of libraryPopups.values()) {
+        if (!popup.isVisible()) continue;
+        libraryPopupsHiddenForModal.add(popup);
+        popup.hide();
+      }
+    } else if (visible === false) {
+      for (const popup of libraryPopupsHiddenForModal) {
+        if (!popup.isDestroyed()) popup.showInactive();
+      }
+      libraryPopupsHiddenForModal.clear();
+    }
+  },
   searchResurseSongs: query => {
     if (!store.getSettings().resurseCrestine) throw new Error('Resurse Creștine is disabled in Settings.');
     return resurseCrestine.searchSongs(query);
@@ -833,6 +1056,11 @@ const actions = {
   closePreferences: () => preferencesWindow?.close(),
   preferencesLocation: () => preferencesPanel,
   settingsSidebar: updatePreferencesSidebar,
+  pickBibleColor: async ({ color, title, confirm, cancel }, window) => {
+    if (process.platform !== 'darwin' || !window || !/^#[0-9a-f]{6}$/i.test(color) ||
+        ![title, confirm, cancel].every(label => typeof label === 'string' && label.length <= 150)) return null;
+    return loadMacGlass().showBibleColorSheet?.(window.getNativeWindowHandle(), color, title, confirm, cancel) ?? null;
+  },
   scheduleNameSheet: async ({ title, field, confirm, cancel, initial }) => {
     if (process.platform !== 'darwin') return { supported: false };
     if (![title, field, confirm, cancel, initial].every(value =>
@@ -844,7 +1072,7 @@ const actions = {
   },
   scheduleMenu: ({ x, y, labels }) => new Promise(resolve => {
     if (!operator || !Number.isFinite(x) || !Number.isFinite(y) ||
-      !Array.isArray(labels) || labels.length !== 6 ||
+      !Array.isArray(labels) || labels.length !== 8 ||
       !labels.every(label => typeof label === 'string' && label.length > 0 && label.length <= 80)) {
       resolve(null);
       return;
@@ -857,22 +1085,42 @@ const actions = {
     const current = schedules.find(value => value.id === settings.scheduleId) ?? schedules[0];
     let selected = null;
     const separator = { type: 'separator' };
-    const select = (kind, value, active) => ({
-      id: kind + ':' + value.id, label: value.name, type: 'checkbox', checked: value.id === active,
-      click: () => { selected = { kind, id: value.id }; }
-    });
+    const macMenuHeaders = process.platform === 'darwin' && Number(process.getSystemVersion().split('.')[0]) >= 14;
+    const heading = label => ({ label, ...(macMenuHeaders ? { type: 'header' } : { enabled: false }) });
+    const select = (kind, value, active) => {
+      const date = formatScheduleDate(value.startsAt, settings.uiLanguage, settings.scheduleDateFormat);
+      const sublabel = date && process.platform === 'darwin' && Number(process.getSystemVersion().split('.')[0]) >= 15;
+      return {
+        id: kind + ':' + value.id, label: date && !sublabel ? value.name + ' · ' + date : value.name,
+        ...(sublabel ? { sublabel: date } : {}), type: 'checkbox', checked: value.id === active,
+        click: () => { selected = { kind, id: value.id }; }
+      };
+    };
+    const menuIcon = symbol => {
+      if (process.platform !== 'darwin') return undefined;
+      try {
+        const bytes = loadMacGlass().renderSymbol(symbol);
+        if (!bytes) return undefined;
+        const icon = nativeImage.createFromBuffer(bytes).resize({ width: 16, height: 16 });
+        if (icon.isEmpty()) return undefined;
+        icon.setTemplateImage(true);
+        return icon;
+      } catch { return undefined; }
+    };
+    const actionIcons = ['plus', 'pencil', 'square.and.arrow.up', 'tray.and.arrow.down', 'trash'];
     const actions = ['new', 'rename', 'export', 'import', 'delete'].map((action, index) => ({
-      id: action, label: labels[index], enabled: action === 'new' || action === 'import' || !!current,
+      id: action, label: labels[index], icon: menuIcon(actionIcons[index]), enabled: action === 'new' || action === 'import' || !!current,
       click: () => { selected = { kind: 'action', action }; }
     }));
     const template = [
-      ...schedules.map(value => select('schedule', value, current.id)),
+      heading(labels[6]),
+      ...schedules.map(value => select('schedule', value, current?.id)),
+      { label: labels[5], icon: menuIcon('person.2'), submenu: profiles.map(value => select('profile', value, profile.id)) },
       ...(schedules.length ? [separator] : []),
+      heading(labels[7]),
       ...actions.slice(0, 4),
       separator,
-      actions[4],
-      separator,
-      { label: labels[5], submenu: profiles.map(value => select('profile', value, profile.id)) }
+      actions[4]
     ];
     const { width, height } = operator.getContentBounds();
     const clamp = (value, maximum) => Math.max(0, Math.min(Math.round(value), maximum - 1));
@@ -882,7 +1130,7 @@ const actions = {
   bootstrap: () => ({
     nativeGlass: operatorGlass, workspaceGlass, reduceTransparency: workspaceGlass && macGlass.reduceTransparency(),
     darkAppearance: nativeTheme.shouldUseDarkColors, systemAccent,
-    settings: store.getSettings(), profiles: store.profiles(), translations: store.translations(), displays: displayList(),
+    settings: settingsForWorkspace(), profiles: store.profiles(), translations: store.translations(), displays: displayList(),
     presentation: presentation.state, api: api.status(), scopes, recentBibleReferences }),
   rememberBibleReference: (value) => {
     const { book, chapter, verse, endVerse } = value ?? {};
@@ -900,6 +1148,39 @@ const actions = {
   connectSongFolder,
   disconnectSongFolder,
   checkSongFolder: async () => { await checkSongFolder(); return songFolderStatus(); },
+  songInboxStatus,
+  checkSongInbox,
+  takeInboxSong: () => {
+    if (!pendingInboxSong) return null;
+    const id = pendingInboxSong;
+    pendingInboxSong = undefined;
+    return store.records('SELECT value FROM items WHERE id = ?', id)[0] ?? null;
+  },
+  connectSongInbox: async (_data, window) => {
+    const selection = await dialog.showOpenDialog(window, { title: 'Choose a dedicated song import folder',
+      properties: ['openDirectory', 'createDirectory'] });
+    if (selection.canceled) return songInboxStatus();
+    const connected = store.readSetting(songFolderSetting)?.folder;
+    const protectedFolders = [await realpath(app.getPath('userData')), connected].filter(Boolean);
+    const chosen = await realpath(selection.filePaths[0]);
+    const commonFolders = await Promise.all(['home', 'desktop', 'documents', 'downloads', 'music', 'pictures', 'videos']
+      .map(name => realpath(app.getPath(name)).catch(() => '')));
+    if (chosen === dirname(chosen) || commonFolders.includes(chosen)) throw new Error('Choose a separate subfolder for song imports.');
+    await songInbox.connect(chosen, protectedFolders);
+    songInboxNotice = undefined;
+    return checkSongInbox();
+  },
+  disconnectSongInbox: async () => {
+    await songInbox.disconnect();
+    songInboxNotice = undefined;
+    return songInboxStatus();
+  },
+  openSongInbox: async () => {
+    const { folder } = songInbox.status();
+    if (!folder) throw new Error('Choose a song import folder first.');
+    const error = await shell.openPath(folder);
+    if (error) throw new Error(error);
+  },
   openSongFolder: async () => {
     const folder = store.readSetting(songFolderSetting)?.folder;
     if (!folder) throw new Error('Connect a song folder first.');
@@ -911,15 +1192,29 @@ const actions = {
     if (error) throw new Error(error);
   },
   schedules: profileId => store.schedules(profileId),
+  setScheduleStart: ({ id, startsAt }) => {
+    const value = store.setScheduleStart(id, startsAt);
+    notify('schedules', 'schedule:read');
+    return value;
+  },
   saveItem: item => {
     const value = store.saveItem(item);
     syncSongsSaved([value]);
     notify('library', 'library:read');
     return value;
   },
-  saveEditor: ({ item, scheduleId, entryId, copyToLibrary }) => {
+  saveEditor: ({ item, scheduleId, entryId, copyToLibrary, addToScheduleId }) => {
     if (!scheduleId || !entryId) {
-      const saved = store.saveItem(item);
+      const saved = store.transaction(() => {
+        const saved = store.saveItem(item);
+        if (addToScheduleId) {
+          const schedule = store.getSchedule(addToScheduleId);
+          if (!schedule) throw new Error('The schedule was removed while you were editing.');
+          store.saveSchedule({ ...schedule, entries: [...schedule.entries, { item: saved }] });
+        }
+        return saved;
+      });
+      if (addToScheduleId) notify('schedules', 'schedule:read');
       syncSongsSaved([saved]);
       notify('library', 'library:read');
       return saved;
@@ -959,7 +1254,7 @@ const actions = {
   saveProfile: profile => { const value = store.saveProfile(profile); notify('profiles', 'schedule:read'); return value; },
   deleteProfile: id => {
     const value = store.deleteProfile(id);
-    send({ type: 'configuration', settings: store.getSettings() });
+    send({ type: 'configuration', settings: settingsForWorkspace() });
     notify('profiles', 'schedule:read');
     notify('schedules', 'schedule:read');
     return value;
@@ -973,21 +1268,34 @@ const actions = {
   toggleSidebar: panel => {
     if (panel !== 'library' && panel !== 'schedule') throw new Error('Choose Library or Schedule.');
     const key = panel === 'library' ? 'showLibrary' : 'showSchedule';
-    return actions.setSettings({ [key]: !store.getSettings()[key] });
+    return actions.setSettings({ [key]: !settingsForWorkspace()[key] });
   },
+  saveWorkspaceLayout: () => saveWorkspaceLayout(settingsForWorkspace()),
   setSettings: patch => {
-    const value = store.setSettings(Object.hasOwn(patch, 'backgroundId') ? validateDefaultBackground(patch) : patch);
+    if (Object.hasOwn(patch, 'backgroundId')) patch = validateDefaultBackground(patch);
+    const previous = settingsForWorkspace();
+    const value = validateSettings({ ...previous, ...patch });
+    const globalPatch = Object.fromEntries(Object.entries(patch).filter(([key]) => !workspaceLayoutKeys.includes(key)));
+    if (Object.keys(globalPatch).length) store.setSettings(globalPatch);
+    if (value.saveWorkspaceLayout) {
+      if (workspaceLayoutKeys.some(key => Object.hasOwn(patch, key)) || !previous.saveWorkspaceLayout) saveWorkspaceLayout(value);
+      temporaryWorkspaceLayout = undefined;
+    } else temporaryWorkspaceLayout = workspaceLayoutFrom(value);
     nativeTheme.themeSource = value.appearance;
     if (operatorGlass && Object.hasOwn(patch, 'uiLanguage')) {
       macGlass.localize(operator.getNativeWindowHandle(), value.uiLanguage === 'ro');
+      for (const [tab, popup] of libraryPopups) {
+        if (nativeLibraryPopups.has(popup)) attachLibraryToolbar(popup, tab, value.uiLanguage);
+      }
     }
     if (Object.hasOwn(patch, 'backgroundId') || Object.hasOwn(patch, 'backgroundType')) presentation.refreshLive();
-    for (const [panel, key] of [['library', 'showLibrary'], ['schedule', 'showSchedule']]) {
-      const item = Menu.getApplicationMenu()?.getMenuItemById('workspace-' + panel);
-      if (item && Object.hasOwn(patch, key)) item.checked = value[key];
+    syncWorkspaceControls(value);
+    if (previous.accentColor !== value.accentColor && latestGlassLayout) layoutGlass(latestGlassLayout);
+    if (['logoId', 'logoStyle', 'logoShadow', 'logoBackgroundId', 'paymentImageId', 'uiLanguage', 'songTextEffects', 'scriptureTextEffects', 'scriptureChurchName'].some(key => Object.hasOwn(patch, key))) {
+      if (!value.paymentImageId && presentation.state.mode === 'payment') presentation.command('resume');
+      outputWindows.broadcast();
+      updateToolbar();
     }
-    if (patch.showLibrary === false) libraryPopup?.close();
-    if (['logoId', 'uiLanguage', 'songTextEffects', 'scriptureTextEffects'].some(key => Object.hasOwn(patch, key))) outputWindows.broadcast();
     if (Object.hasOwn(patch, 'uiLanguage')) preferencesWindow?.setTitle(settingsTitle());
     send({ type: 'configuration', settings: value });
     return value;
@@ -1012,8 +1320,7 @@ const actions = {
     });
     return selection.canceled ? null : importWallpaperPaths(selection.filePaths);
   },
-  scanWallpaperFolder: async () => importWallpaperPaths(await wallpaperPaths(wallpapersDirectory(),
-    name => Object.hasOwn(mime, extname(name).toLowerCase()))),
+  scanWallpaperFolder,
   openWallpaperFolder: async () => {
     const error = await shell.openPath(await wallpaperFolder(wallpapersDirectory()));
     if (error) throw new Error(error);
@@ -1023,17 +1330,15 @@ const actions = {
     const path = await pick('Choose local media', 'Media', extensions, window);
     return path ? addMedia(path) : null;
   },
-  importSong: async (language) => {
-    const path = await pick('Import songs', 'Song files', ['txt', 'json']);
-    if (!path) return [];
-    const source = readLimited(path, 4 * 1024 * 1024).toString('utf8');
-    const data = extname(path).toLowerCase() === '.json' ? JSON.parse(source) : importSongText(source, path, language);
-    const songs = Array.isArray(data) ? data : [data];
-    if (songs.length > 500) throw new Error('Import up to 500 songs at a time.');
-    const values = store.transaction(() => songs.map(song => store.saveItem({ ...song, id: undefined, kind: 'song' })));
+  importSong: async (language, window) => {
+    const path = await pick('Import songs', 'Song files', songExtensions, window);
+    if (!path) return { songs: [] };
+    const { draft, songs } = await parseSongFile(path, await readSongFile(path), language);
+    if (draft) return { draft, songs: [] };
+    const values = store.transaction(() => songs.map(song => store.saveItem(song)));
     syncSongsSaved(values);
     notify('library', 'library:read');
-    return values;
+    return { songs: values };
   },
   importBible: async ({ language, licensed }, window) => {
     if (licensed !== true) throw new Error('Confirm your permission to use this translation.');
@@ -1085,6 +1390,12 @@ const actions = {
   updateStatus: () => updates.snapshot(),
   checkForUpdates: () => updates.check(),
   installUpdate: () => updates.install(),
+  launchAtLogin,
+  setLaunchAtLogin: enabled => {
+    if (typeof enabled !== 'boolean' || launchAtLogin() === null) throw new Error('Start at login is unavailable for this build.');
+    app.setLoginItemSettings({ openAtLogin: enabled });
+    return launchAtLogin();
+  },
   apiStatus: () => api.status(),
   apiStart: startApi,
   statiStatus: () => statiStatus(),
@@ -1094,6 +1405,8 @@ const actions = {
     if (!status.invitation || status.invitation.expiresAt <= Date.now()) throw new Error('Create a new Stați pairing code.');
     await shell.openExternal(status.invitation.url);
   },
+  statiDownloads: () => shell.openExternal('https://github.com/markusciani/stati-releases/releases'),
+  statiManageAccount: () => shell.openExternal(new URL('/account#delete-account', statiOrigin).href),
   statiConfigure: input => stati.configure(input),
   statiSync: () => stati.sync(),
   statiDisconnect: () => stati.disconnect(),
@@ -1148,7 +1461,7 @@ else {
     statiTimer.unref();
     updates = createUpdates({
       app,
-      onState: data => send({ type: 'app-update', data }),
+      onState: data => { send({ type: 'app-update', data }); if (data.phase === 'ready') void offerUpdate(); },
       canRestart: () => outputWindows.size === 0 && !outputWindows.pending
     });
     if (updates.enabled) {
@@ -1160,6 +1473,7 @@ else {
       page: join(__dirname, '../dist/index.html'), preload: join(__dirname, 'output-preload.cjs')
     });
     songFolder = new SongFolder(store);
+    songInbox = new SongInbox(store);
     nativeTheme.themeSource = store.getSettings().appearance;
     const contract = join(__dirname, '../docs/openapi.json');
     api = new IntegrationServer({ store, presentation, displays: displayList, changes, onPhoneSongSaved: value => syncSongsSaved([value]),
@@ -1186,6 +1500,12 @@ else {
     });
     changes.on('change', type => send({ type }));
     let lastOutput = presentation.state;
+    presentation.on('take', () => {
+      if (store.getSettings().displayLaunch === 'on-live') void startSavedOutputs();
+    });
+    presentation.on('song-end', () => {
+      if (store.getSettings().stopDisplaysAtSongEnd) closeOutput();
+    });
     presentation.on('change', state => {
       send({ type: 'presentation', data: state });
       updateToolbar();
@@ -1216,6 +1536,8 @@ else {
     const fileMenu = { label: 'File', submenu: [
       { id: 'audience-output', label: 'Audience Output…', accelerator: 'CmdOrCtrl+Shift+O', click: () => openSettingsPane('displays', 'display-settings') },
       { id: 'phone-remote', label: 'Phone Clicker…', click: () => openSettingsPane('shortcuts', 'show-phone-remote') },
+      { id: 'import-songs', label: 'Import Songs…', click: () => send({ type: 'import-songs' }) },
+      { id: 'import-media', label: 'Import Media…', click: () => send({ type: 'import-media' }) },
       { label: 'New Schedule', accelerator: 'CmdOrCtrl+N', click: () => send({ type: 'new-schedule' }) },
       ...(process.platform === 'darwin' ? [{ role: 'close' }] : [preferences, checkUpdates, { role: 'quit' }])
     ] };
@@ -1236,13 +1558,31 @@ else {
     ] };
     const viewMenu = { label: 'View', submenu: [
       ...[['library', 'Library', 'showLibrary'], ['schedule', 'Schedule', 'showSchedule']].map(([panel, label, key]) => ({
-        id: 'workspace-' + panel, type: 'checkbox', label, checked: store.getSettings()[key],
+        id: 'workspace-' + panel, type: 'checkbox', label, checked: settingsForWorkspace()[key],
         click: () => { try { actions.toggleSidebar(panel); } catch (error) { send({ type: 'operator-error', message: error.message }); } }
+      })),
+      { type: 'separator' },
+      ...[['above', 'Move Library Above Schedule'], ['below', 'Move Library Below Schedule']].map(([position, label]) => ({
+        id: 'library-position-' + position, label,
+        click: () => actions.setSettings({ libraryPosition: position })
       }))
     ] };
     Menu.setApplicationMenu(Menu.buildFromTemplate([
       ...(process.platform === 'darwin' ? [macMenu] : []), fileMenu, { role: 'editMenu' }, viewMenu, presentationMenu, { role: 'windowMenu' },
-      { role: 'help', submenu: [{ id: 'help-guide', label: 'Ilumin8 Help', click: () => send({ type: 'show-guide' }) }] }
+      { role: 'help', submenu: [
+        { id: 'help-guide', label: 'Ilumin8 Help', click: () => send({ type: 'show-guide' }) },
+        { id: 'report-problem', label: 'Report a Problem…', click: async () => {
+          const issue = new URL('https://github.com/Hapi-Products/ilumin8/issues/new');
+          issue.searchParams.set('body', `What happened?
+
+Steps to reproduce
+1.
+
+Ilumin8 ${app.getVersion()} · ${process.platform} (${process.arch})`);
+          try { await shell.openExternal(issue.href); }
+          catch { send({ type: 'operator-error', message: 'Could not open the GitHub issue form.' }); }
+        } }
+      ] }
     ]));
     for (const event of ['display-added', 'display-removed', 'display-metrics-changed']) {
       screen.on(event, () => {
@@ -1251,11 +1591,22 @@ else {
       });
     }
     createOperator();
+    void watchWallpaperFolder().catch(() => {});
     void checkSongFolder();
     songFolderTimer = setInterval(() => { void checkSongFolder(); }, 20000);
     songFolderTimer.unref();
+    songInboxTimer = setInterval(() => { void checkSongInbox().catch(error => { if (songInboxNotice !== error.message) { songInboxNotice = error.message; send({ type: 'song-inbox' }); } }); }, 3500);
+    songInboxTimer.unref();
     app.on('activate', () => { if (!operator) createOperator(); });
   }).catch(error => { dialog.showErrorBox('Ilumin8 could not start', error.message); app.exit(1); });
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
-  app.on('before-quit', () => { quitting = true; clearInterval(songFolderTimer); clearInterval(statiTimer); void api?.stop(); });
+  app.on('before-quit', () => {
+    quitting = true;
+    clearInterval(songFolderTimer);
+    clearInterval(songInboxTimer);
+    clearInterval(statiTimer);
+    clearTimeout(wallpaperWatchTimer);
+    wallpaperWatcher?.close();
+    void api?.stop();
+  });
 }

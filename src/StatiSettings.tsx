@@ -50,20 +50,42 @@ export function StatiSettings() {
   const photoInitial = person ? Array.from(person.firstName)[0]?.toLocaleUpperCase() : '';
 
   return <section className="settings-stack stati-settings" aria-label={t('Stați account')} data-setting="stati-account" tabIndex={-1}>
-    {person && <header className="stati-account-profile">
-      <span className="stati-profile-avatar" aria-hidden="true">
-        {person.avatar ? <img src={person.avatar} alt="" /> : photoInitial}
-      </span>
-      <h3 dir="auto">{profileName}</h3>
-      <p className="muted">{t('Stați account')}</p>
+    {status?.paired && <header className="stati-account-heading">
+      <div className="stati-account-profile">
+        {person && <span className="stati-profile-avatar" aria-hidden="true">
+          {person.avatar ? <img src={person.avatar} alt="" /> : photoInitial}
+        </span>}
+        <div><h3 dir="auto">{person ? profileName : t('Stați account')}</h3>
+          {person && <p className="muted">{t('Stați account')}</p>}
+        </div>
+      </div>
+      <div className="button-line">
+        <IconButton label={t('Sync now')} className="settings-action" data-settings-symbol="arrow.clockwise"
+          disabled={disabled || (!status.publish && !status.source)}
+          onClick={() => void run(() => call<StatiStatus>('statiSync'))}><RefreshCw size={17} /></IconButton>
+        <IconButton label={t('Disconnect')} className="settings-action" data-settings-symbol="rectangle.portrait.and.arrow.right"
+          aria-expanded={confirm} disabled={disabled} onClick={() => setConfirm(!confirm)}><Unplug size={17} /></IconButton>
+      </div>
     </header>}
+    {confirm && status?.paired && <div className="preferences-group setting-record">
+      <span>{t('Disconnect Stați from this computer? Your local songs will be kept.')}</span>
+      <div className="button-line">
+        <IconButton label={t('Cancel')} onClick={() => setConfirm(false)}><X size={17} /></IconButton>
+        <IconButton label={t('Confirm disconnect')} className="settings-action danger" data-settings-symbol="checkmark"
+          disabled={disabled} onClick={() => void run(async () => {
+            const value = await call<StatiStatus>('statiDisconnect');
+            setConfirm(false);
+            return value;
+          })}><Check size={17} /></IconButton>
+      </div>
+    </div>}
     <div className="preferences-group">
-      {!person && <div className="setting-record">
+      {!status?.paired && <div className="setting-record">
         <div>
           <h3>{t('Stați account')}</h3>
           <p className="muted">{t('Share songs with the Stați app on worship tablets and phones.')}</p>
         </div>
-        {status?.paired && <span className="stati-connected"><Check size={15} />{t('Connected')}</span>}
+        <button type="button" className="button" onClick={() => void run(() => call<void>('statiDownloads'))}>{t('Get Stați')}</button>
       </div>}
       {status && !status.paired && !invitation && <div className="setting-record">
         <label className="field grow">{t('Computer name')}<input maxLength={60} value={name} onChange={event => setName(event.target.value)} /></label>
@@ -83,6 +105,11 @@ export function StatiSettings() {
       </div>}
       {status?.paired && <>
         <div className="setting-record"><span>{t('Paired computer')}</span><strong>{status.name}</strong></div>
+        <div className="setting-record">
+          <span>{t('Manage or delete your Stați account')}</span>
+          <IconButton label={t('Open account settings')} data-settings-symbol="arrow.up.right.square" disabled={disabled}
+            onClick={() => void run(() => call<void>('statiManageAccount'))}><ExternalLink size={17} /></IconButton>
+        </div>
         <label className="field">{t('Import from Stați')}<select value={status.source ?? ''} disabled={disabled || !status.sourcesAvailable}
           onChange={event => configure({ source: event.target.value || null })}>
           <option value="">{t('Choose a library')}</option>
@@ -92,27 +119,8 @@ export function StatiSettings() {
         {status.sourcesAvailable && !status.sources.length && <p className="stati-status muted">{t('No existing Stați libraries are available for this account.')}</p>}
         <label className="settings-toggle setting-record"><span>{t('Publish songs to Stați')}</span><input type="checkbox" role="switch" checked={status.publish} disabled={disabled}
           onChange={event => configure({ publish: event.target.checked })} /></label>
-        <div className="setting-record">
-          <span className="muted" role="status">{status.busy ? t('Syncing songs…') : status.lastSync
-            ? t('Last synced') + ' ' + new Date(status.lastSync).toLocaleString() : t('Songs stay available offline.')}</span>
-          <IconButton label={t('Sync now')} data-settings-symbol="arrow.clockwise" disabled={disabled || (!status.publish && !status.source)}
-            onClick={() => void run(() => call<StatiStatus>('statiSync'))}><RefreshCw size={17} /></IconButton>
-        </div>
-        <div className="setting-record">
-          <span className="muted">{confirm ? t('Disconnect Stați from this computer? Your local songs will be kept.') : t('Disconnect this account from Ilumin8.')}</span>
-          <div className="button-line">
-            {confirm && <IconButton label={t('Cancel')} onClick={() => setConfirm(false)}><X size={17} /></IconButton>}
-            <IconButton label={t(confirm ? 'Confirm disconnect' : 'Disconnect')} className="danger"
-              data-settings-symbol={confirm ? 'checkmark' : 'rectangle.portrait.and.arrow.right'} disabled={disabled} onClick={() => {
-                if (!confirm) { setConfirm(true); return; }
-                void run(async () => {
-                  const value = await call<StatiStatus>('statiDisconnect');
-                  setConfirm(false);
-                  return value;
-                });
-              }}>{confirm ? <Check size={17} /> : <Unplug size={17} />}</IconButton>
-          </div>
-        </div>
+        <p className="setting-record muted" role="status">{status.busy ? t('Syncing songs…') : status.lastSync
+          ? t('Last synced') + ' ' + new Date(status.lastSync).toLocaleString() : t('Songs stay available offline.')}</p>
       </>}
     </div>
     {(error || status?.error) && <p className="form-error" role="alert">{error || status?.error}</p>}

@@ -8,6 +8,8 @@ import { SettingsAction } from './SettingsAction';
 import { BibleSelection, BibleTranslationStyle } from './BiblesSettings';
 import { shortcutActions, shortcutBinding, shortcutDefaults, shortcutLabel, type ShortcutAction } from '../shared/shortcuts';
 import { DisplayControl } from './DisplayControl';
+import { ServiceScheduleDates } from './ServiceScheduleDates';
+import { SongInboxSettings } from './SongInboxSettings';
 import { WallpaperSettings } from './WallpaperGallery';
 import { StatiSettings } from './StatiSettings';
 import { PhoneRemoteSettings } from './PhoneRemoteSettings';
@@ -146,7 +148,7 @@ function SongFolderSettings() {
         <strong>{t('Shared song library')}</strong>
         <p className="muted" title={connected?.folder}>
           {connected ? t(connected.provider) + ' · ' + (status.ready ? status.songs.toLocaleString() + ' ' + t('Songs').toLowerCase() : t('Waiting for the song folder'))
-            : t('Connect an iCloud Drive or OneDrive folder.')}
+            : t('Connect a synced folder from iCloud Drive, OneDrive, Google Drive, or Dropbox.')}
         </p>
       </div>
       {connected ? <div className="button-line">
@@ -193,8 +195,11 @@ export function SettingsDialog({ model, start, close, patch, refresh, displaysCh
   const [modalPanel, setModalPanel] = useState(start);
   const [search, setSearch] = useState('');
   const windowMode = !!onSelectPanel;
+  const pinnedHeading = windowMode && onMac;
   const panel = windowMode ? start : modalPanel;
+  const headingId = useId();
   const body = useRef<HTMLDivElement>(null);
+  const pageHeading = useRef<HTMLDivElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
   const [profile, updateProfile] = useState<Profile>(() => structuredClone(model.profiles.find(profile => profile.id === model.settings.profileId) ?? model.profiles[0]));
   useEffect(() => {
@@ -230,7 +235,7 @@ export function SettingsDialog({ model, start, close, patch, refresh, displaysCh
     if (searchTarget.id === 'import-bible') setShowImport(true);
     let highlight: HTMLElement | null = null;
     const frame = requestAnimationFrame(() => {
-      highlight = content.querySelector<HTMLElement>(`[data-setting="${CSS.escape(searchTarget.id)}"]`) ?? content.querySelector('.settings-page-heading');
+      highlight = content.querySelector<HTMLElement>(`[data-setting="${CSS.escape(searchTarget.id)}"]`) ?? pageHeading.current;
       if (!highlight) return;
       let disclosure = highlight.closest('details');
       while (disclosure) {
@@ -290,8 +295,8 @@ export function SettingsDialog({ model, start, close, patch, refresh, displaysCh
     onSelectPanel?.(result.panel, result.target);
     setSearch('');
   }
-  const content = <div className="settings-layout">
-      {nativeSidebar ? <div className="settings-sidebar-reserve" aria-hidden="true" /> : <nav aria-label={t('Settings')}>
+  const [churchName, setChurchName] = useState<string>();
+  const sidebar = nativeSidebar ? <div className="settings-sidebar-reserve" aria-hidden="true" /> : <nav aria-label={t('Settings')}>
         {windowMode && <label className="settings-search"><Search size={14} /><input type="search" ref={searchInput} aria-label={t('Search settings')} placeholder={t('Search settings')} value={search} onChange={event => setSearch(event.target.value)}
           onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing && results[0]) { event.preventDefault(); openResult(results[0]); } }} /></label>}
         {account && !words.length && <button className="settings-sidebar-account" type="button" onClick={() => setPanel('api')}>
@@ -302,12 +307,11 @@ export function SettingsDialog({ model, start, close, patch, refresh, displaysCh
         </button>}
         {words.length ? results.map(result => <button className="settings-search-result" type="button" key={result.id} onClick={() => openResult(result)}>
           <span>{result.title}</span>{result.section && <small>{result.section}</small>}
-        </button>) : panels.map(([id, label, Icon]) => <button type="button" aria-current={panel === id ? 'page' : undefined} className={panel === id ? 'selected-row' : ''} key={id} onClick={() => setPanel(id)}><Icon size={17} />{t(label)}</button>)}
+        </button>) : panels.map(([id, label, Icon]) => <button type="button" aria-current={panel === id ? 'page' : undefined} className={panel === id ? 'selected-row' : ''} key={id} onClick={() => setPanel(id)}><span className="settings-nav-icon"><Icon size={17} /></span>{t(label)}</button>)}
         {!!words.length && !results.length && <p className="muted settings-empty-search" role="status">{t('No matching settings')}</p>}
-      </nav>}
-      <div className="settings-body" ref={body} data-panel={panel}>
-        <div className="settings-page-heading" tabIndex={-1}>
-          <h3>{t(title)}</h3>
+      </nav>;
+  const heading = <div className="settings-page-heading" ref={pageHeading} tabIndex={-1}>
+          <h3 id={headingId}>{t(title)}</h3>
           <div className="button-line settings-heading-actions">
             {panel === 'profiles' && <>
               <SettingsAction name="Plus" label={t('Create profile')} onClick={() => {
@@ -326,13 +330,50 @@ export function SettingsDialog({ model, start, close, patch, refresh, displaysCh
               <SettingsAction name="ArrowDown" symbol="arrow.counterclockwise" label={t('Reset shortcuts')} disabled={busy || !Object.keys(settings.keyBindings ?? {}).length}
                 onClick={() => { setBinding(undefined); void run(() => patch({ keyBindings: {} })); }} />}
           </div>
-        </div>
+        </div>;
+  const form = <div className="settings-body" ref={body} data-panel={panel}>
+        {!pinnedHeading && heading}
         {panel === 'features' && <div className="settings-stack">
+          <div className="preferences-group" data-setting="song-file-marker" tabIndex={-1}>
+            <label className="settings-toggle setting-record"><span>{t('Require a marker in song filenames')}</span>
+              <input type="checkbox" role="switch" checked={settings.songInboxUseMarker} disabled={busy}
+                onChange={event => void run(() => patch({ songInboxUseMarker: event.target.checked }))} />
+            </label>
+            {settings.songInboxUseMarker && <label className="field">{t('Song filename marker')}
+              <input key={settings.songInboxMarker} defaultValue={settings.songInboxMarker} maxLength={24} disabled={busy}
+                onBlur={event => {
+                  const marker = event.target.value.trim();
+                  if (marker && marker !== settings.songInboxMarker) void run(() => patch({ songInboxMarker: marker }));
+                  else event.target.value = settings.songInboxMarker;
+                }} />
+            </label>}
+          </div>
+          <div className="preferences-group" data-setting="display-launch" tabIndex={-1}>
+            <label className="field">{t('Open live displays')}
+              <select value={settings.displayLaunch} disabled={busy} onChange={event => {
+                const value = event.target.value as Settings['displayLaunch'];
+                void run(() => patch({ displayLaunch: value }));
+              }}>
+                <option value="manual">{t('Manually')}</option>
+                <option value="on-live">{t('When a cue goes live')}</option>
+                <option value="always">{t('When Ilumin8 opens')}</option>
+              </select>
+            </label>
+            <label className="field settings-toggle"><span>{t('Close live displays after the last song cue')}</span>
+              <input type="checkbox" role="switch" checked={settings.stopDisplaysAtSongEnd} disabled={busy}
+                onChange={event => void run(() => patch({ stopDisplaysAtSongEnd: event.target.checked }))} />
+            </label>
+          </div>
           <div className="preferences-group">
             <label className="field settings-toggle" data-setting="resurse" tabIndex={-1}>
               <span>{t('Search Resurse Creștine')}</span>
               <input type="checkbox" role="switch" checked={settings.resurseCrestine}
                 disabled={busy} onChange={event => void run(() => patch({ resurseCrestine: event.target.checked }))} />
+            </label>
+            <label className="field settings-toggle" data-setting="workspace-layout" tabIndex={-1}>
+              <span>{t('Save workspace layout')}</span>
+              <input type="checkbox" role="switch" checked={settings.saveWorkspaceLayout}
+                disabled={busy} onChange={event => void run(() => patch({ saveWorkspaceLayout: event.target.checked }))} />
             </label>
           </div>
         </div>}
@@ -359,7 +400,8 @@ export function SettingsDialog({ model, start, close, patch, refresh, displaysCh
               </label>)}</div>
             </div>
             <label className="field" data-setting="interface-language" tabIndex={-1}>{t('Interface language')}<select value={settings.uiLanguage} onChange={event => void run(() => patch({ uiLanguage: event.target.value as Settings['uiLanguage'] }))}>
-              <option value="en">English</option><option value="ro">Română</option>
+              <option value="en">{onMac ? 'EN · English' : 'English'}</option>
+              <option value="ro">{onMac ? 'RO · Română' : 'Română'}</option>
             </select></label>
           </div>
           <div className="preferences-group">
@@ -374,14 +416,43 @@ export function SettingsDialog({ model, start, close, patch, refresh, displaysCh
                 onChange={event => void run(() => patch({ songSectionColor: event.target.value }))} />
             </label>}
           </div>
-          <div className="preferences-group">
-            <div className="setting-record" data-setting="audience-logo" tabIndex={-1}><strong>{t('Audience logo')}</strong>
+          <div className="preferences-group" data-setting="audience-logo" tabIndex={-1}>
+            <label className="setting-record"><strong>{t('Audience logo')}</strong>
+              <select className="settings-value" value={settings.logoStyle} disabled={busy}
+                onChange={event => void run(() => patch({ logoStyle: event.target.value as Settings['logoStyle'] }))}>
+                <option value="church">{t('Church logo')}</option>
+                <option value="app">{t('Ilumin8 logo')}</option>
+                <option value="background">{t('Background only')}</option>
+              </select>
+            </label>
+            {([
+              ['logoId', 'Church logo', 'Choose logo', 'Reset logo'],
+              ['logoBackgroundId', 'Logo background', 'Choose logo background', 'Remove logo background']
+            ] as const).filter(([key]) => key !== 'logoId' || settings.logoStyle === 'church').map(([key, label, choose, remove]) =>
+              <div className="setting-record" key={key}><span>{t(label)}</span>
+                <div className="button-line">
+                  <SettingsAction name="ImagePlus" label={t(choose)} disabled={busy} onClick={() => void run(async () => {
+                    const image = await call<Media | null>('pickMedia', 'image');
+                    if (image) await patch({ [key]: image.id });
+                  })} />
+                  {settings[key] && <SettingsAction name="X" label={t(remove)} disabled={busy} onClick={() => void run(() => patch({ [key]: null }))} />}
+                </div>
+              </div>)}
+            {settings.logoStyle !== 'background' && <label className="setting-record settings-toggle">
+              <span>{t('Logo drop shadow')}</span>
+              <input type="checkbox" role="switch" checked={settings.logoShadow} disabled={busy}
+                onChange={event => void run(() => patch({ logoShadow: event.target.checked }))} />
+            </label>}
+          </div>
+          <div className="preferences-group" data-setting="payment-slide" tabIndex={-1}>
+            <div className="setting-record"><strong>{t('Payment slide')}</strong>
               <div className="button-line">
-                <SettingsAction name="ImagePlus" label={t('Choose logo')} disabled={busy} onClick={() => void run(async () => {
+                <SettingsAction name="ImagePlus" label={t('Choose payment image')} disabled={busy} onClick={() => void run(async () => {
                   const image = await call<Media | null>('pickMedia', 'image');
-                  if (image) await patch({ logoId: image.id });
+                  if (image) await patch({ paymentImageId: image.id });
                 })} />
-                {settings.logoId && <SettingsAction name="X" label={t('Reset logo')} disabled={busy} onClick={() => void run(() => patch({ logoId: null }))} />}
+                {settings.paymentImageId && <SettingsAction name="X" label={t('Remove payment image')} disabled={busy}
+                  onClick={() => void run(() => patch({ paymentImageId: null }))} />}
               </div>
             </div>
           </div>
@@ -428,6 +499,7 @@ export function SettingsDialog({ model, start, close, patch, refresh, displaysCh
               </div>
             </div>
           </div>}
+          {existingProfile && <ServiceScheduleDates key={profile.id} profileId={profile.id} settings={settings} busy={busy} patch={patch} />}
         </form>}
         {panel === 'bible' && <div className="settings-stack">
           <div className="preferences-group">
@@ -439,6 +511,19 @@ export function SettingsDialog({ model, start, close, patch, refresh, displaysCh
               <option value="columns">{t('Columns')}</option>
             </select></label>
           </div>
+          <form className="preferences-group" data-setting="scripture-church-name" tabIndex={-1} onSubmit={event => {
+            event.preventDefault();
+            void run(async () => { await patch({ scriptureChurchName: (churchName ?? settings.scriptureChurchName).trim() }); setChurchName(undefined); });
+          }}>
+            <div className="setting-record">
+              <label className="field grow">{t('Church name on scripture slides')}
+                <input value={churchName ?? settings.scriptureChurchName} maxLength={100} placeholder={t('Optional')}
+                  onChange={event => setChurchName(event.target.value)} />
+              </label>
+              {churchName !== undefined && churchName.trim() !== settings.scriptureChurchName && <SettingsAction name="Check"
+                type="submit" label={t('Save church name')} className="primary" disabled={busy} />}
+            </div>
+          </form>
           {showImport && <div className="preferences-group" data-setting="import-bible" tabIndex={-1}>
             <LanguageField value={language} change={setLanguage} />
             <div className="setting-record">
@@ -494,6 +579,7 @@ export function SettingsDialog({ model, start, close, patch, refresh, displaysCh
             <div className="setting-record"><dt>{t('Media and presentations')}</dt><dd>{library.filter(record => record.kind !== 'song' && record.kind !== 'scripture').reduce((total, record) => total + record.count, 0)}</dd></div>
           </dl>
           <SongFolderSettings />
+          <SongInboxSettings />
         </div>}
         {panel === 'displays' && <DisplayControl displays={displays} changed={displaysChanged} />}
         {panel === 'backgrounds' && <div className="settings-stack" data-setting="wallpapers" tabIndex={-1}><WallpaperSettings selected={settings.backgroundId} backgroundType={settings.backgroundType} patch={patch} /></div>}
@@ -562,7 +648,10 @@ export function SettingsDialog({ model, start, close, patch, refresh, displaysCh
         {panel === 'updates' && <div className="settings-stack" data-setting="app-updates" tabIndex={-1}><ApplicationUpdates /></div>}
         {problem && <p role="alert" className="form-error">{problem}</p>}
         {message && <p role="status" className="status-message">{message}</p>}
-      </div>
+      </div>;
+  const content = <div className="settings-layout">
+      {sidebar}
+      {pinnedHeading ? <section className="settings-detail" aria-labelledby={headingId}>{heading}{form}</section> : form}
     </div>;
   if (windowMode) {
     return <section role="dialog" aria-label={t('Settings')} className="settings-window" hidden={!visible} data-native-sidebar={nativeSidebar ? 'true' : undefined}

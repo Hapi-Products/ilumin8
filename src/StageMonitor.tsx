@@ -42,7 +42,7 @@ export function StageMonitor() {
   const endAt = state?.stage?.timerEndAt;
   const seconds = endAt == null ? null : Math.max(0, Math.ceil((endAt - now) / 1000));
   const clock = new Date(now).toLocaleTimeString(language === 'ro' ? 'ro-RO' : undefined, { hour: 'numeric', minute: '2-digit', second: '2-digit' });
-  const announcement = state?.mode === 'black' ? t('Audience screen is black') : state?.mode === 'logo' ? t('Audience logo') : null;
+  const announcement = state?.mode === 'black' ? t('Audience screen is black') : state?.mode === 'logo' ? t('Audience logo') : state?.mode === 'payment' ? t('Payment slide') : null;
   return <main className={'stage-monitor ' + (state?.stage?.nextCue === false ? ' stage-monitor-single' : '') + ' stage-monitor-' + (state?.layout ?? 'full')}>
     <header className="stage-monitor-header">
       <div><p>{t('Stage display')}</p><h1 dir="auto">{state?.stage?.title ?? t('Nothing is live')}</h1>

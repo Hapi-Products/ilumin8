@@ -1,12 +1,6 @@
-.stati-account-profile {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-  padding: 8px 12px 12px;
-  gap: 3px;
-}
-.stati-account-profile > :is(h3, p) { margin: 0; }
+.stati-account-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.stati-account-profile { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.stati-account-profile :is(h3, p) { margin: 0; }
 .stati-account-profile h3 { font-size: 1.14rem; font-weight: 650; }
 .stati-profile-avatar {
   display: grid;
@@ -15,7 +9,7 @@
   height: 62px;
   border-radius: 50%;
   overflow: hidden;
-  margin-bottom: 6px;
+  flex: none;
   background: var(--subtle, var(--raised));
   border: 1px solid var(--line);
   color: var(--text);

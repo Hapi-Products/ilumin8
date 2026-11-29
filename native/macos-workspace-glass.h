@@ -124,6 +124,13 @@ static napi_value LayoutWorkspaceGlass(napi_env env, napi_callback_info info) {
         NSView *root = window.contentView;
         Ilumin8WorkspaceStyle *style = objc_getAssociatedObject(window, WorkspaceGlassKey);
         if (!root || !style) return NULL;
+        NSString *accent = ReadString(env, args[1], "accent");
+        unsigned rgb;
+        NSColor *tint = NSColor.controlAccentColor;
+        if (accent.length == 7 && [accent hasPrefix:@"#"] &&
+            [[NSScanner scannerWithString:[accent substringFromIndex:1]] scanHexInt:&rgb]) {
+            tint = WorkspaceColor(rgb, 1);
+        }
 
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
@@ -177,8 +184,8 @@ static napi_value LayoutWorkspaceGlass(napi_env env, napi_callback_info info) {
                 [style.controls addObject:glass];
             }
             NSString *appearance = ReadString(env, button, "appearance");
-            if ([appearance isEqualToString:@"primary"]) glass.tintColor = WorkspaceColor(0xf3c748, 0.72);
-            else if ([appearance isEqualToString:@"selected"]) glass.tintColor = WorkspaceColor(dark ? 0x9a99a3 : 0xdfdce1, 0.52);
+            if ([appearance isEqualToString:@"primary"]) glass.tintColor = [tint colorWithAlphaComponent:0.72];
+            else if ([appearance isEqualToString:@"selected"]) glass.tintColor = [tint colorWithAlphaComponent:0.36];
             else glass.tintColor = nil;
             glass.frame = rect;
             glass.cornerRadius = MIN(NSWidth(rect), NSHeight(rect)) / 2;

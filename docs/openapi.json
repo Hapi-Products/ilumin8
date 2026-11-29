@@ -1347,6 +1347,11 @@
             "minLength": 1,
             "maxLength": 128
           },
+          "startsAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The service start as a UTC timestamp with millisecond precision."
+          },
           "entries": {
             "type": "array",
             "items": {
@@ -1478,7 +1483,8 @@
               "slide",
               "clear",
               "black",
-              "logo"
+              "logo",
+              "payment"
             ]
           },
           "startedAt": {
@@ -1759,6 +1765,7 @@
                   "clear",
                   "black",
                   "logo",
+                  "payment",
                   "resume",
                   "take-preview",
                   "return-preview",
