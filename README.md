@@ -55,6 +55,12 @@ Under **Settings → Appearance & language**, **Song text effects** and **Script
 
 Keyboard shortcuts start off. In **Settings → Controls**, click a key to choose a replacement. Press Escape while editing to unassign that action. **Reset shortcuts** restores the defaults. By default, Left and Right move by full slide. Up and Down move by lyric segment for songs on a lower-third output and by full slide otherwise. Pair a keyboard-style Bluetooth presenter with the computer, then turn on **Settings → Controls → Enable presentation remote** to use Page Up and Page Down with the Ilumin8 operator window active.
 
+## Open a Stați library ZIP
+
+In a compatible version of Stați for Windows, choose **Export ProPresenter library for Ilumin8** and save the ZIP. In Ilumin8, open **Songs → Import Songs** and select the ZIP. Ilumin8 verifies the song data and saves the converted lyrics as new local songs. The import reads the lyrics only. The ZIP retains the original presentations and migration report.
+
+Review imported lyrics and cue order before using them live. External media, ProPresenter styling, and alternate arrangements can require manual setup. Keep the ZIP and originals until you have reviewed the migration. If you picked a synced folder, check the cloud app to verify completion.
+
 ## Phone clicker
 
 Open **File → Phone Clicker** or **Settings → Controls**. For the first setup, start **Network with TLS** in **Integrations** using the computer’s local IP address and a certificate trusted by the phone. If the certificate is for a DNS name, enter that name under **Certificate hostname** and make sure it resolves to this computer on the church network. Ilumin8 remembers the network settings and starts with network access off at the next launch. Use the play icon in Controls to restart the saved connection.

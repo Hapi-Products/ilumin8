@@ -1024,8 +1024,16 @@ const actions = {
     return path ? addMedia(path) : null;
   },
   importSong: async (language) => {
-    const path = await pick('Import songs', 'Song files', ['txt', 'json']);
+    const path = await pick('Import songs', 'Song files and Stați library ZIPs', ['txt', 'json', 'zip']);
     if (!path) return [];
+    if (extname(path).toLowerCase() === '.zip') {
+      const { readStatiLibraryZip, importStatiLibrary } = require('./stati-library-zip.cjs');
+      const archive = await readStatiLibraryZip(path);
+      const values = importStatiLibrary(store, archive);
+      syncSongsSaved(values);
+      notify('library', 'library:read');
+      return values;
+    }
     const source = readLimited(path, 4 * 1024 * 1024).toString('utf8');
     const data = extname(path).toLowerCase() === '.json' ? JSON.parse(source) : importSongText(source, path, language);
     const songs = Array.isArray(data) ? data : [data];
