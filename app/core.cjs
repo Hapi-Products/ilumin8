@@ -14,6 +14,7 @@ const kinds = ['song', 'scripture', 'announcement', 'image', 'video', 'custom'];
 const themes = ['Dusk', 'Meadow', 'Paper', 'Midnight'];
 const font = z.string().trim().min(1).max(100);
 const textColor = z.string().regex(/^#[0-9a-f]{6}$/i, 'Choose a valid text color.');
+const songEnding = z.string().trim().max(100).regex(/^[^\p{Cc}\p{Zl}\p{Zp}]*$/u, 'Enter a song ending on one line.');
 const slide = z.object({
   id: id.default(randomUUID), label: line, text: longText.default(''),
   secondary: longText.optional(), caption: longText.optional(), secondaryCaption: longText.optional(), heading: longText.optional(),
@@ -28,6 +29,7 @@ const slide = z.object({
 const item = z.object({
   id: id.default(randomUUID), title: line, kind: z.enum(kinds), language: line.default('en'),
   author: z.string().max(200).default(''), tags: z.string().max(350).default(''), lowerThirdParts: z.boolean().optional(),
+  songEnding: songEnding.min(1).optional(),
   source: z.object({
     provider: z.literal('resurse-crestine'),
     url: z.string().max(2500).regex(/^https:\/\/www\.resursecrestine\.ro\/cantece\/\d{1,12}\/(?:[\w-]|%[a-f0-9]{2})+$/i),
@@ -44,7 +46,7 @@ const item = z.object({
   }
 });
 const entry = z.object({ id: id.default(randomUUID), item, addedBy: z.object({ id, firstName: line }).optional() });
-const schedule = z.object({ id: id.default(randomUUID), name: line, profileId: id, entries: z.array(entry).max(150) })
+const schedule = z.object({ id: id.default(randomUUID), name: line, profileId: id, startsAt: z.iso.datetime().optional(), entries: z.array(entry).max(150) })
   .refine(value => new Set(value.entries.map(e => e.id)).size === value.entries.length, 'Schedule entry IDs must be unique.');
 const profile = z.object({
   id: id.default(randomUUID), name: line, language: line, theme: z.enum(themes).default('Dusk'),

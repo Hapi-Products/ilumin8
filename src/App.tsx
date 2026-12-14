@@ -298,6 +298,8 @@ function Desk({ initial }: { initial: Bootstrap }) {
       case 'phone-participants': void updateParticipants().catch(() => {}); break;
       case 'search-scripture': case 'toggle-output': case 'take-preview': case 'return-preview':
       case 'next-cue': case 'previous-cue': case 'clear-output': if (!modal) handleMenu(event.type); break;
+      case 'convert-song-folder': if (!modal) void call('convertSongFolder', profile.language).catch(report); break;
+      case 'import-songs': if (!modal) void importSongs().catch(report); break;
       case 'new-schedule': if (!modal) openNewSchedule(); break;
     }
   }), [applyPresentation, displaysChanged, fail, refresh, startDialog, modal, updateParticipants]);

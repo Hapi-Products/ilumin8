@@ -61,7 +61,7 @@ export function StatiSettings() {
       {!person && <div className="setting-record">
         <div>
           <h3>{t('Stați account')}</h3>
-          <p className="muted">{t('Share songs with the Stați app on worship tablets and phones.')}</p>
+          <p className="muted">{t('Pair to upload eligible songs automatically to Stați on tablets and phones.')}</p>
         </div>
         {status?.paired && <span className="stati-connected"><Check size={15} />{t('Connected')}</span>}
       </div>}
@@ -90,8 +90,12 @@ export function StatiSettings() {
         </select></label>
         {!status.sourcesAvailable && <p className="stati-status muted"><CircleHelp size={16} />{t('Stați library import requires the updated Stați service.')}</p>}
         {status.sourcesAvailable && !status.sources.length && <p className="stati-status muted">{t('No existing Stați libraries are available for this account.')}</p>}
-        <label className="settings-toggle setting-record"><span>{t('Publish songs to Stați')}</span><input type="checkbox" role="switch" checked={status.publish} disabled={disabled}
+        <label className="settings-toggle setting-record"><span>{t('Automatically upload songs to Stați')}</span><input type="checkbox" role="switch" checked={status.publish} disabled={disabled}
           onChange={event => configure({ publish: event.target.checked })} /></label>
+        {status.publish && <p className="setting-record muted">{t('Saved and imported lyrics upload from Ilumin8. Songs with website credits stay local.')}</p>}
+        {status.publish && status.catalog && <p className="setting-record muted">
+          {t('Last published library')} · {status.catalog.uploaded} {t('uploaded')} · {status.catalog.localOnly} {t('local only')}
+        </p>}
         <div className="setting-record">
           <span className="muted" role="status">{status.busy ? t('Syncing songs…') : status.lastSync
             ? t('Last synced') + ' ' + new Date(status.lastSync).toLocaleString() : t('Songs stay available offline.')}</span>

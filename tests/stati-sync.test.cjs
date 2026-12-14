@@ -14,7 +14,7 @@ const baseSong = {
 
 function fixture(t, extra) {
   const store = new Store(':memory:');
-  t.after(() => store.close());
+  t.after(() => { connection.stopAutomaticSync(); store.close(); });
   let secret;
   let paired = false;
   const requests = [];
@@ -52,7 +52,7 @@ function fixture(t, extra) {
   return { store, connection, requests, approve: () => { paired = true; }, change: song => { sourceSong = song; } };
 }
 
-test('pairing waits for approval, syncing is opt-in and both directions preserve presentation order', async t => {
+test('pairing waits for approval, automatic publishing can be disabled and both directions preserve presentation order', async t => {
   const { store, connection, requests, approve } = fixture(t);
   assert.equal((await connection.status()).paired, false);
   assert.equal(requests.length, 0);
@@ -64,6 +64,8 @@ test('pairing waits for approval, syncing is opt-in and both directions preserve
   await assert.rejects(connection.configure({ publish: true }), /Connect a Stați account/);
   approve();
   assert.equal((await connection.status()).paired, true);
+  assert.equal(connection.view().publish,true);
+  await connection.configure({ publish:false });
   await connection.sync();
   assert.equal(requests.some(request => request.path === '/api/station/catalog'), false);
   const local = store.saveItem({ title: 'Order test', kind: 'song', language: 'en', order: ['chorus', 'verse', 'chorus'],
@@ -81,6 +83,7 @@ test('pairing waits for approval, syncing is opt-in and both directions preserve
   const sent = requests.filter(request => request.path === '/api/station/catalog');
   assert.deepEqual(sent.map(request => request.data.action), ['begin', 'chunk', 'finish']);
   const encoded = sent[1].data.songs.find(item => item.title === 'Order test');
+  assert.deepEqual(synced.catalog,{uploaded:sent[1].data.songs.length,localOnly:0});
   assert.equal(encoded.firstSlide, 'Chorus lines');
   assert.equal(encoded.text, 'Chorus lines\n\nVerse lines\n\nChorus lines');
   await connection.sync();
@@ -168,4 +171,54 @@ test('uses the paired account profile and passes the verified ticket without exp
   await connection.disconnect();
   assert.equal(connection.stationId, null);
   await assert.rejects(connection.resolveParticipant(ticket, binding), /no longer connected/);
+});
+
+test('automatic upload works after the old Stați computer disappears and coalesces saves', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const { store,connection,requests,approve } = fixture(t, url => {
+    if (url.pathname.endsWith('/songs')) return Response.json({error:'Old computer unavailable.'},{status:404});
+    if (url.pathname.endsWith('/compatibility')) return Response.json({protocol:'ilumin8-stati-v1',catalogSongEndings:true});
+  });
+  await connection.pair('New computer');
+  approve();
+  await connection.status();
+  await connection.configure({source:sourceId});
+  store.saveItem({title:'Cântare',kind:'song',songEnding:'Amin!',slides:[{label:'Refren',text:'Cântăm'}]});
+  connection.libraryChanged();
+  connection.libraryChanged();
+  t.mock.timers.tick(950);
+  await connection.syncing;
+  const published = requests.filter(r=>r.path.endsWith('/catalog'));
+  assert.deepEqual(published.map(r=>r.data.action),['begin','chunk','finish']);
+  assert.equal(published[1].data.songs.find(s=>s.title==='Cântare').songEnding,'Amin!');
+  assert.match(connection.view().error,/Songs uploaded.*Old computer/);
+  await connection.configure({publish:false,source:null});
+  connection.libraryChanged();
+  t.mock.timers.tick(2000);
+  assert.equal(connection.syncing,null);
+});
+
+test('a change during publication runs one follow-up and a failed upload retries', async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  let count=0;
+  const {connection,approve,store,requests}=fixture(t,(url,opts)=>{
+    if (!url.pathname.endsWith('/catalog') || JSON.parse(opts.body).action!=='finish') return;
+    if (++count===1) {
+      store.saveItem({title:'Later song',kind:'song',slides:[{label:'Verse',text:'Second change'}]});
+      connection.libraryChanged();
+      return Response.json({error:'Offline'},{status:503});
+    }
+  });
+  await connection.pair('Booth');
+  approve();
+  await connection.status();
+  assert.match((await connection.sync()).error,/Offline/);
+  assert.equal(connection.settings().sentDigest,null);
+  t.mock.timers.tick(1000);
+  await connection.syncing;
+  assert.equal(count,2);
+  assert.equal(connection.view().error,'');
+  assert.ok(requests.filter(r=>r.data?.action==='chunk').at(-1).data.songs.some(s=>s.title==='Later song'));
+  await connection.sync();
+  assert.equal(count,2);
 });

@@ -14,7 +14,7 @@ type WorkspaceEvent =
   | { type: 'operator-error'; message: string }
   | { type: 'stage-timer'; timerEndAt: number | null }
   | { type: 'stati'; status: StatiStatus }
-  | { type: 'displays' | 'library' | 'library-docked' | 'profiles' | 'schedules' | 'translations' | 'settings' | 'display-settings' | 'new-schedule' | 'song-folder' | 'wallpapers' | 'show-guide' | 'show-updates' | 'show-phone-remote' | 'toggle-output' | 'take-preview' | 'return-preview' | 'next-cue' | 'previous-cue' | 'clear-output' | 'search-scripture' | 'phone-participants' };
+  | { type: 'displays' | 'library' | 'library-docked' | 'profiles' | 'schedules' | 'translations' | 'settings' | 'display-settings' | 'new-schedule' | 'import-songs' | 'convert-song-folder' | 'song-folder' | 'wallpapers' | 'show-guide' | 'show-updates' | 'show-phone-remote' | 'toggle-output' | 'take-preview' | 'return-preview' | 'next-cue' | 'previous-cue' | 'clear-output' | 'search-scripture' | 'phone-participants' };
 export type StatiProfile = { firstName: string; lastInitial?: string; avatar?: string };
 export const statiProfileName = (person: StatiProfile) => person.firstName + (person.lastInitial ? ' ' + person.lastInitial + '.' : '');
 export type StatiStatus = {
@@ -22,7 +22,7 @@ export type StatiStatus = {
   invitation?: { url: string; expiresAt: number; qr?: string };
   sources: { id: string; name: string }[];
   source: string | null; publish: boolean; busy: boolean; lastSync: number | null; error: string;
-  sourcesAvailable: boolean;
+  sourcesAvailable: boolean; catalog?: { uploaded: number; localOnly: number };
 };
 export type PhoneParticipant = {
   id: string; firstName: string; avatar?: string; access: 'control' | 'view' | 'blocked';

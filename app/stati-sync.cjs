@@ -12,7 +12,8 @@ const snapshotBytes = 8 * 1024 * 1024;
 const chunkBytes = 450 * 1024;
 const songFields = z.object({
   id: hashId, contentHash: hashId, title: z.string().trim().min(1).max(300),
-  text: z.string().max(100000), language: z.enum(['ron', 'eng', 'unknown']), firstSlide: z.string().max(2000)
+  text: z.string().max(100000), language: z.enum(['ron', 'eng', 'unknown']), firstSlide: z.string().max(2000),
+  songEnding: z.string().trim().min(1).max(100).regex(/^[^\p{Cc}\p{Zl}\p{Zp}]*$/u).nullable().optional()
 });
 const sourceFields = z.object({ id: sourceId, name: z.string().min(1).max(60) });
 const nameField = z.string().trim().min(1).max(80);
@@ -52,7 +53,7 @@ function publishSongs(items, links) {
       id, contentHash: matchSong(item.title, text), title: item.title, filename: id + '.txt',
       category: '', language: language(item.language), fontSize: 96,
       text, firstSlide: sections[0].slice(0, 2000), addedAt: 0, modifiedAt: 0,
-      sourceSongId: sources.get(item.id) ?? null
+      sourceSongId: sources.get(item.id) ?? null, ...(item.songEnding && { songEnding:item.songEnding })
     });
   }
   return songs;
@@ -70,7 +71,7 @@ class StatiConnection {
     this.events = Promise.resolve();
     this.syncing = null;
   }
-  settings() { return { source: null, publish: false, lastSync: null, sentDigest: null, ...(this.store.readSetting(preference) ?? {}) }; }
+  settings() { return { source: null, publish: true, lastSync: null, sentDigest: null, ...(this.store.readSetting(preference) ?? {}) }; }
   view() {
     return {
       name: this.info?.name ?? null, paired: this.info?.paired === true,
@@ -79,8 +80,8 @@ class StatiConnection {
       } : undefined,
       invitation: this.info && !this.info.paired ? this.info.invitation : undefined,
       sources: this.sources ?? [], source: this.settings().source, publish: this.settings().publish,
-      busy: !!this.syncing, lastSync: this.settings().lastSync, error: this.error,
-      sourcesAvailable: this.sourcesAvailable !== false
+      busy: !!this.syncing, lastSync: this.settings().lastSync, error: this.error || this.syncError || '',
+      sourcesAvailable: this.sourcesAvailable !== false, catalog: this.settings().catalog
     };
   }
   emit() { this.changed?.(this.view()); }
@@ -176,6 +177,8 @@ class StatiConnection {
       this.profile = undefined;
       this.profileSupported = false;
       this.sources = [];
+      this.stopAutomaticSync();
+      this.syncError = '';
       await this.clearSecret();
       this.store.writeSetting(preference, {});
       this.error = 'The Stați connection expired. Connect this computer again.';
@@ -184,8 +187,14 @@ class StatiConnection {
   }
   status() {
     return this.lock(async () => {
-      try { return await this.readStatus(); }
-      catch (error) { this.error = error.message; return this.view(); }
+      const wasPaired = this.info?.paired;
+      try {
+        await this.readStatus();
+        if (!wasPaired && this.info?.paired) this.libraryChanged();
+      }
+      catch (error) { this.error = error.message; }
+      this.emit();
+      return this.view();
     });
   }
   pair(name) {
@@ -215,6 +224,10 @@ class StatiConnection {
       const patch = z.object({ source: sourceId.nullable().optional(), publish: z.boolean().optional() }).parse(input);
       if (!this.info?.paired) throw new Error('Connect a Stați account first.');
       if (patch.source && !this.sources?.some(item => item.id === patch.source)) throw new Error('Choose an available Stați library.');
+      if (patch.publish === false) {
+        this.stopAutomaticSync();
+        this.syncError = '';
+      }
       this.store.writeSetting(preference, { ...this.settings(), ...patch });
       return this.view();
     });
@@ -225,6 +238,8 @@ class StatiConnection {
         try { await this.api('/station/ilumin8/connection', { method: 'DELETE' }); }
         catch (error) { if (![401, 404, 410].includes(error.status)) throw error; }
       }
+      this.stopAutomaticSync();
+      this.syncError = '';
       await this.clearSecret();
       this.info = null;
       this.profile = undefined;
@@ -274,23 +289,36 @@ class StatiConnection {
         const key = source + ':' + song.id;
         const digest = matchSong(song.title.slice(0, 200), text);
         const link = links[key];
-        if (link?.cloud === song.contentHash) continue;
+        const remoteEnding = song.songEnding;
+        if (link?.cloud === song.contentHash && (remoteEnding === undefined || link.ending === remoteEnding)) continue;
         const known = link && items.get(link.localId);
         const exact = matches.get(digest);
+        const ending = remoteEnding === undefined ? link?.ending : remoteEnding;
         if (exact) {
-          links[key] = { localId: exact.id, remoteId: song.id, cloud: song.contentHash, local: digest };
+          const previous = exact.songEnding ?? null;
+          const followsSource = previous === null || link?.localId === exact.id && link.ending === previous;
+          if (remoteEnding !== undefined && remoteEnding !== previous && followsSource) {
+            const saved = this.store.saveItem({ ...exact, songEnding: remoteEnding ?? undefined });
+            items.set(saved.id, saved);
+            matches.set(digest, saved);
+            changed.push(saved);
+          }
+          links[key] = { localId: exact.id, remoteId: song.id, cloud: song.contentHash, local: digest, ending };
           continue;
         }
-        const safeUpdate = known && matchSong(known.title, songOrder(known).join('\n\n')) === link.local;
+        const safeUpdate = known && (known.songEnding ?? null) === (link.ending ?? null) &&
+          matchSong(known.title, songOrder(known).join('\n\n')) === link.local;
         const title = (safeUpdate || !known ? song.title : song.title.slice(0, 177) + ' (Stați copy)').slice(0, 200);
+        const variant = link?.cloud === song.contentHash ? ':' + remoteEnding : '';
         const saved = this.store.saveItem({
-          id: safeUpdate ? known.id : 'stati-' + sha(key + ':' + song.contentHash),
+          id: safeUpdate ? known.id : 'stati-' + sha(key + ':' + song.contentHash + variant),
           title, kind: 'song', language: ({ eng: 'en', ron: 'ro', unknown: 'und' })[song.language],
+          songEnding: ending ?? undefined,
           slides: sections.map((section, index) => ({ label: 'Verse ' + (index + 1), text: section }))
         });
         items.set(saved.id, saved);
         matches.set(matchSong(title, text), saved);
-        links[key] = { localId: saved.id, remoteId: song.id, cloud: song.contentHash, local: matchSong(title, text) };
+        links[key] = { localId: saved.id, remoteId: song.id, cloud: song.contentHash, local: matchSong(title, text), ending };
         changed.push(saved);
       }
       this.store.writeSetting(replicas, links);
@@ -298,11 +326,18 @@ class StatiConnection {
     if (changed.length) this.onImported?.(changed);
   }
   async publishCatalog() {
-    const songs = publishSongs(this.store.records("SELECT value FROM items WHERE kind = 'song' ORDER BY id"), this.store.readSetting(replicas) ?? {});
+    const items = this.store.records("SELECT value FROM items WHERE kind = 'song' ORDER BY id");
+    const songs = publishSongs(items, this.store.readSetting(replicas) ?? {});
+    const catalog = { uploaded: songs.length, localOnly: items.length - songs.length };
+    if (songs.some(song => song.songEnding)) {
+      const support = await this.api('/ilumin8/compatibility', { credential:null });
+      if (!support.catalogSongEndings) for (const song of songs) delete song.songEnding;
+    }
     const serialized = JSON.stringify(songs);
     const digest = sha(serialized);
-    if (digest === this.settings().sentDigest) return digest;
-    if (songs.length > pagesLimit || Buffer.byteLength(serialized) > snapshotBytes) throw new Error('This library is larger than Stați can accept in one sync.');
+    if (digest === this.settings().sentDigest) return { sentDigest: digest, catalog };
+    if (songs.length > pagesLimit || Buffer.byteLength(serialized) > snapshotBytes) throw new Error('Stați accepts up to 10,000 songs and 8 MB. Your full library remains in Ilumin8.');
+    if (songs.some(song=>Buffer.byteLength(JSON.stringify(song))+1 > chunkBytes)) throw new Error('A song is too large to upload. Your previous catalog is unchanged.');
     const generation = randomUUID();
     const publish = data => this.api('/station/catalog', { method: 'POST', data: { ...data, generation } });
     await publish({ action: 'begin', count: songs.length, unreadable: 0 });
@@ -320,20 +355,44 @@ class StatiConnection {
     }
     if (batch.length) await publish({ action: 'chunk', songs: batch });
     await publish({ action: 'finish' });
-    return digest;
+    return { sentDigest: digest, catalog };
+  }
+  stopAutomaticSync() {
+    clearTimeout(this.publishTimer);
+    this.publishTimer = null;
+    this.publishAgain = false;
+  }
+  libraryChanged() {
+    if (!this.settings().publish || !this.info?.paired) return;
+    if (this.syncing) { this.publishAgain = true; return; }
+    clearTimeout(this.publishTimer);
+    this.publishTimer = setTimeout(() => {
+      this.publishTimer = null;
+      if (this.settings().publish) void this.sync();
+    }, 900);
+    this.publishTimer.unref?.();
   }
   sync() {
     if (this.syncing) return this.syncing;
+    this.stopAutomaticSync();
     this.syncing = this.lock(async () => {
       const settings = this.settings();
-      if (!settings.source && !settings.publish) return;
+      if (!settings.source && !settings.publish) { this.syncError = ''; return; }
       if (!(await this.readStatus({ sources: false })).paired) return;
-      if (settings.source) this.importCatalog(settings.source, await this.readCatalog(settings.source));
-      const sentDigest = settings.publish ? await this.publishCatalog() : settings.sentDigest;
-      this.store.writeSetting(preference, { ...settings, sentDigest, lastSync: Date.now() });
-      this.error = '';
-    }).catch(error => { this.error = error.message; }).finally(() => {
+      // An old PC can be offline or retired. Its optional inbound feed must
+      // never prevent publishing this independently paired Ilumin8 library.
+      let importError;
+      if (settings.source) {
+        try { this.importCatalog(settings.source, await this.readCatalog(settings.source)); }
+        catch (error) { importError = error; }
+      }
+      if (importError && !settings.publish) throw importError;
+      const publication = settings.publish ? await this.publishCatalog() : {};
+      this.store.writeSetting(preference, { ...settings, ...publication, lastSync: Date.now() });
+      this.syncError = importError ? 'Songs uploaded. Import from the selected Stați library failed. ' + importError.message : '';
+    }).catch(error => { this.syncError = error.message; }).finally(() => {
       this.syncing = null;
+      if (this.publishAgain) { this.publishAgain = false; this.libraryChanged(); }
       this.emit();
     }).then(() => this.view());
     this.emit();

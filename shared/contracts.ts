@@ -14,9 +14,9 @@ export type Slide = {
   theme?: Theme; font?: Font; transition?: Transition;
 };
 export type SongSource = { provider: 'resurse-crestine'; url: string; author: string; copyright: string };
-export type Item = { source?: SongSource; id: string; title: string; kind: Kind; language: string; author: string; tags: string; lowerThirdParts?: boolean; slides: Slide[]; order: string[] };
+export type Item = { songEnding?: string; source?: SongSource; id: string; title: string; kind: Kind; language: string; author: string; tags: string; lowerThirdParts?: boolean; slides: Slide[]; order: string[] };
 export type Entry = { id: string; item: Item; addedBy?: { id: string; firstName: string } };
-export type Schedule = { id: string; name: string; profileId: string; entries: Entry[] };
+export type Schedule = { startsAt?: string; id: string; name: string; profileId: string; entries: Entry[] };
 export type Profile = { id: string; name: string; language: string; theme: Theme; font: Font; transition: Transition; translation?: string; secondary?: string };
 export type TextEffects = { shadow: boolean; outline: boolean };
 export type Settings = {

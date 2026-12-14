@@ -754,10 +754,75 @@ function syncSongChange(operation) {
   });
 }
 
-function syncSongsSaved(items) {
-  for (const item of items) {
-    if (item.kind === 'song') syncSongChange(() => songFolder.onSongSaved(item));
+let libraryTransferBusy = false;
+async function importLibrary(window, language, archivePath) {
+  if (libraryTransferBusy) throw new Error('Finish the current library import first.');
+  const profileId = store.getSettings().profileId;
+  const profile = store.profiles().find(item => item.id === profileId);
+  const check = () => {
+    if (quitting || window.isDestroyed() || window !== operator ||
+        profileId !== store.getSettings().profileId) throw new Error('The window or service profile changed. Start the import again.');
+  };
+  const { readTransfer, importTransfer, maxArchiveBytes } = require('./stati-transfer.cjs');
+  libraryTransferBusy = true;
+  try {
+    check();
+    let transfer;
+    if (archivePath) {
+      transfer = await readTransfer(readLimited(archivePath, maxArchiveBytes));
+    } else {
+      const choice = await dialog.showOpenDialog(window, {
+        title: 'Choose a song library and its subfolders', properties: ['openDirectory']
+      });
+      if (choice.canceled) return;
+      check();
+      const root = await realpath(choice.filePaths[0]);
+      const common = ['home','desktop','documents','downloads'].map(key=>app.getPath(key));
+      if (common.includes(root) || root === dataRoot) throw new Error('Choose a dedicated song folder, such as your ProPresenter Lyrics library.');
+      window.setProgressBar(2);
+      transfer = await require('./legacy/library.cjs').scanLibrary(root, language, check);
+    }
+    check();
+    window.setProgressBar(-1);
+    const songCount = count => count + (count === 1 ? ' song' : ' songs');
+    const samples = [...transfer.songs.values()].slice(0,4).map(song=>song.title).join(' · ');
+    const problems = transfer.problems?.slice(0,5).join('\n');
+    const detail = [samples, transfer.skipped ? transfer.skipped+' skipped. Review the originals.' : '',
+      problems, transfer.recognized ? 'Review lyrics read from '+transfer.recognized+' scanned files.' : '',
+      'Originals and existing edits are kept. Exact duplicates are skipped.',
+      stati.settings().publish ? 'Eligible songs upload automatically when Ilumin8 is paired with Stați.' : 'Automatic Stați uploads are off.'
+    ].filter(Boolean).join('\n\n');
+    if (!transfer.songs.size) {
+      await dialog.showMessageBox(window,{type:'info',message:'No songs could be converted.',detail});
+      return;
+    }
+    const decision = await dialog.showMessageBox(window,{
+      type:'question', message:'Import '+songCount(transfer.songs.size)+(transfer.schedules.length ? ' and '+transfer.schedules.length+(transfer.schedules.length === 1 ? ' schedule' : ' schedules') : '')+' into '+profile.name+'?',
+      detail, buttons:['Cancel','Import'], defaultId:1, cancelId:0
+    });
+    if (decision.response !== 1) return;
+    check();
+    const {saved,schedules,duplicates} = importTransfer(store,transfer,profileId);
+    if (saved.length) {
+      syncSongsSaved(saved);
+      notify('library','library:read');
+    }
+    if (schedules.length) notify('schedules','schedule:read');
+    await dialog.showMessageBox(window,{
+      type:'info', message:'Library import complete',
+      detail:songCount(saved.length)+' added · '+duplicates+' already in the library · '+schedules.length+' schedules added · '+transfer.skipped+' skipped.\n\n'+
+        (!stati.info?.paired ? 'Connect Ilumin8 to your Stați account to upload songs.' :
+          stati.settings().publish ? 'Check the last upload in Stați account settings before uninstalling Stați.' : 'Automatic song uploads are off in Stați account settings.')
+    });
+  } finally {
+    if (!window.isDestroyed()) window.setProgressBar(-1);
+    libraryTransferBusy = false;
   }
+}
+
+function syncSongsSaved(items) {
+  // The folder reconciles the entire library in one pass, even for a large ZIP.
+  if (items.some(item => item.kind === 'song')) syncSongChange(() => songFolder.onSongSaved());
 }
 
 function createStatiConnection() {
@@ -1023,9 +1088,14 @@ const actions = {
     const path = await pick('Choose local media', 'Media', extensions, window);
     return path ? addMedia(path) : null;
   },
-  importSong: async (language) => {
-    const path = await pick('Import songs', 'Song files', ['txt', 'json']);
+  convertSongFolder: (language, window) => importLibrary(window, language),
+  importSong: async (language, window) => {
+    const path = await pick('Import songs or Stați ZIP', 'Song files and Stați transfers', ['txt', 'json', 'zip'], window);
     if (!path) return [];
+    if (extname(path).toLowerCase() === '.zip') {
+      await importLibrary(window, language, path);
+      return [];
+    }
     const source = readLimited(path, 4 * 1024 * 1024).toString('utf8');
     const data = extname(path).toLowerCase() === '.json' ? JSON.parse(source) : importSongText(source, path, language);
     const songs = Array.isArray(data) ? data : [data];
@@ -1184,7 +1254,10 @@ else {
       if (latestGlassLayout) layoutGlass(latestGlassLayout);
       send({ type: 'appearance', dark: nativeTheme.shouldUseDarkColors });
     });
-    changes.on('change', type => send({ type }));
+    changes.on('change', type => {
+      if (type === 'library') stati.libraryChanged();
+      send({ type });
+    });
     let lastOutput = presentation.state;
     presentation.on('change', state => {
       send({ type: 'presentation', data: state });
@@ -1216,6 +1289,8 @@ else {
     const fileMenu = { label: 'File', submenu: [
       { id: 'audience-output', label: 'Audience Output…', accelerator: 'CmdOrCtrl+Shift+O', click: () => openSettingsPane('displays', 'display-settings') },
       { id: 'phone-remote', label: 'Phone Clicker…', click: () => openSettingsPane('shortcuts', 'show-phone-remote') },
+      { id: 'import-songs', label: 'Import Songs…', click: () => send({ type: 'import-songs' }) },
+      { id: 'convert-song-folder', label: 'Convert Song Folder…', click: () => send({ type: 'convert-song-folder' }) },
       { label: 'New Schedule', accelerator: 'CmdOrCtrl+N', click: () => send({ type: 'new-schedule' }) },
       ...(process.platform === 'darwin' ? [{ role: 'close' }] : [preferences, checkUpdates, { role: 'quit' }])
     ] };
@@ -1251,11 +1326,12 @@ else {
       });
     }
     createOperator();
+    void stati.sync();
     void checkSongFolder();
     songFolderTimer = setInterval(() => { void checkSongFolder(); }, 20000);
     songFolderTimer.unref();
     app.on('activate', () => { if (!operator) createOperator(); });
   }).catch(error => { dialog.showErrorBox('Ilumin8 could not start', error.message); app.exit(1); });
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
-  app.on('before-quit', () => { quitting = true; clearInterval(songFolderTimer); clearInterval(statiTimer); void api?.stop(); });
+  app.on('before-quit', () => { quitting = true; stati?.stopAutomaticSync(); clearInterval(songFolderTimer); clearInterval(statiTimer); void api?.stop(); });
 }
